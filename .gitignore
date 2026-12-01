@@ -1,0 +1,4 @@
+build/
+fireteam.ini
+*.log
+__pycache__/

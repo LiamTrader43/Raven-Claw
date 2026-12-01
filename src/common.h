@@ -1,0 +1,79 @@
+/* Shared definitions for the Fireteam loader. */
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <wchar.h>
+#include <limits.h>
+#include <errno.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Every function the Linux code calls (or that calls into Linux code) uses
+ * the System V x86-64 calling convention instead of the Microsoft one. */
+#define SYSV __attribute__((sysv_abi))
+#define NAKED __attribute__((naked))
+#define NORETURN __attribute__((noreturn))
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+
+/* Linux x86-64 types whose size differs from Windows x64. */
+typedef long long lx_long;           /* Linux `long` is 64-bit; Windows `long` is 32. */
+typedef unsigned long long lx_ulong;
+typedef uint32_t lx_wchar;           /* Linux wchar_t is UTF-32. */
+typedef int64_t lx_off_t;
+typedef int64_t lx_time_t;
+typedef int64_t lx_ssize_t;
+
+/* ---- logging (log.c) ---- */
+enum { LOG_ERR, LOG_WARN, LOG_INFO, LOG_DEBUG, LOG_TRACE };
+extern int g_log_level;
+void log_init(const wchar_t *path);
+void log_msg(int level, const char *fmt, ...);
+NORETURN void fatal(const char *fmt, ...);
+#define LOGE(...) log_msg(LOG_ERR, __VA_ARGS__)
+#define LOGW(...) log_msg(LOG_WARN, __VA_ARGS__)
+#define LOGI(...) log_msg(LOG_INFO, __VA_ARGS__)
+#define LOGD(...) do { if (g_log_level >= LOG_DEBUG) log_msg(LOG_DEBUG, __VA_ARGS__); } while (0)
+#define LOGT(...) do { if (g_log_level >= LOG_TRACE) log_msg(LOG_TRACE, __VA_ARGS__); } while (0)
+
+/* Log a call into a shim that only partly emulates Linux behaviour, once. */
+#define STUB_ONCE(...) do { static int warned_; if (!warned_) { warned_ = 1; LOGW("stub: " __VA_ARGS__); } } while (0)
+
+/* ---- configuration (main.c) ---- */
+typedef struct {
+    wchar_t root[1024];     /* folder that contains pm\g7\halo */
+    wchar_t halo[1024];     /* <root>\pm\g7\halo, the game's working directory */
+    wchar_t tplibs[1024];   /* TeknoParrot ElfLdr2\x64\libs (Linux .so files, FMOD/SDL DLLs) */
+    char    args[512];      /* extra command-line arguments passed to the game */
+    int     width, height;
+    bool    windowed;
+    bool    borderless;     /* windowed mode without a frame */
+    int     vsync;          /* 1 on, 0 off, -1 leave it to the game */
+    int     fpscap;         /* frames per second limit, 0 = none */
+    bool    escquit;        /* Esc closes the game */
+    bool    hidecursor;     /* hide the Windows cursor over the game window */
+    bool    guncal;
+    bool    skipfiletest;   /* skip the boot-time filesystem integrity test */
+    wchar_t ini_path[1100]; /* fireteam.ini that was read (and that the overlay saves) */
+    int     nbinds;         /* fireteam.ini bind_<control>=... lines */
+    char    bind_key[32][32];
+    char    bind_val[32][128];         /* apply the emulated guns' calibration (skip the calibration screen) */
+} config_t;
+extern config_t g_cfg;
+/* Write the current settings back to fireteam.ini, keeping comments and
+ * unrelated lines. `bind_lines` replaces every bind_ line (may be NULL). */
+bool config_save(const char *bind_lines);
+
+/* ---- string helpers (util.c) ---- */
+wchar_t *utf8_to_wide(const char *s);          /* malloc'd */
+char    *wide_to_utf8(const wchar_t *s);       /* malloc'd */
+
+#ifdef __cplusplus
+}
+#endif

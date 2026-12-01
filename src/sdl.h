@@ -1,0 +1,32 @@
+#pragma once
+#include "common.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Load SDL2.dll and resolve the functions the bridge forwards to. */
+void sdl_bridge_load(void);
+/* System V wrapper for an SDL function name, or NULL. */
+void *sdl_bridge_find(const char *name);
+
+/* PC input for the emulated cabinet. */
+const uint8_t *sdl_keyboard_state(int *n);
+uint32_t sdl_mouse_state(int *x, int *y, int *w, int *h);  /* buttons; position and window size */
+bool sdl_pad_button(int pad, int button);
+int sdl_pad_axis(int pad, int axis);
+int sdl_scancode_from_name(const char *name);    /* SDL key name -> scancode, 0 if unknown */
+int sdl_pad_button_from_name(const char *name);  /* "a", "start", ... -> button, -1 if unknown */
+const char *sdl_scancode_name(int sc);
+const char *sdl_pad_button_string(int b);
+
+/* For the settings overlay (game thread only). */
+void *sdl_window(void);
+void *sdl_hwnd(void);          /* HWND of the game window */
+void sdl_apply_display(void);  /* g_cfg.windowed: window or exclusive fullscreen */
+void sdl_apply_vsync(void);    /* g_cfg.vsync */
+void sdl_show_cursor(bool show);
+
+#ifdef __cplusplus
+}
+#endif

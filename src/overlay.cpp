@@ -1,0 +1,440 @@
+// Settings overlay: Dear ImGui drawn over the game, toggled with F1.
+//
+// Rendering happens in the SDL swap hook (sdl.c), on the game thread, with
+// ImGui's OpenGL3 backend; the backend saves and restores the GL state it
+// touches, and the default framebuffer is bound around it. Input comes from
+// subclassing the game window's WndProc and feeding ImGui's Win32 backend;
+// SDL still sees every message except F1 and, while the overlay is open,
+// Esc. While open, the emulated cabinet ignores the PC's input
+// (input_set_suspended), so clicking in the overlay doesn't shoot.
+//
+// Tabs:
+//   Display   window/fullscreen (live), resolution (restart), vsync and fps cap (live)
+//   Controls  rebinding of the cabinet controls
+//   Operator  coin/service/test buttons and the game's operator adjustments,
+//             saved by the game itself into pmuser/adj
+//   System    integrity check skip, gun calibration, Esc to quit
+// Settings that live in fireteam.ini are saved when the overlay closes.
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
+#include "imgui_impl_win32.h"
+
+extern "C" {
+#include "adj.h"
+#include "common.h"
+#include "input.h"
+#include "overlay.h"
+#include "sdl.h"
+}
+
+#include <windows.h>
+#include <GL/gl.h>
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+static bool g_ready, g_visible, g_dirty;
+static HWND g_hwnd;
+static WNDPROC g_prev_proc;
+static DWORD g_hint_until;
+static int g_capture_ctl = -1, g_capture_slot;
+static char g_status[160];
+static int g_force_tab = -1;  // debugging: FIRETEAM_OVERLAY_TAB=<0-3> opens on that tab
+static DWORD g_status_until;
+
+typedef void(APIENTRY *PFN_BindFramebuffer)(GLenum, GLuint);
+static PFN_BindFramebuffer p_glBindFramebuffer;
+
+static void status(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_status, sizeof g_status, fmt, ap);
+    va_end(ap);
+    g_status_until = GetTickCount() + 4000;
+}
+
+static void save_ini(void) {
+    char *binds = input_bind_lines();
+    bool ok = config_save(binds);
+    free(binds);
+    if (ok) g_dirty = false;
+    status(ok ? "Saved to fireteam.ini" : "Could not write fireteam.ini");
+}
+
+static void set_visible(bool v) {
+    if (v == g_visible) return;
+    g_visible = v;
+    g_capture_ctl = -1;
+    input_set_suspended(v);
+    if (!v && g_dirty) save_ini();
+}
+
+static LRESULT CALLBACK overlay_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
+        if (w == VK_F1) {
+            if (!(l & (1 << 30))) set_visible(!g_visible);
+            return 0;
+        }
+        if (g_visible && w == VK_ESCAPE) {
+            if (g_capture_ctl >= 0) g_capture_ctl = -1;
+            else set_visible(false);
+            return 0;
+        }
+    }
+    if ((m == WM_KEYUP || m == WM_SYSKEYUP) && (w == VK_F1 || (g_visible && w == VK_ESCAPE))) return 0;
+    if (g_visible && ImGui_ImplWin32_WndProcHandler(h, m, w, l)) return 1;
+    return CallWindowProcW(g_prev_proc, h, m, w, l);
+}
+
+extern "C" void overlay_init(void) {
+    if (g_ready) return;
+    g_hwnd = (HWND)sdl_hwnd();
+    if (!g_hwnd) {
+        LOGW("overlay: no window handle, settings overlay disabled");
+        return;
+    }
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr;  // nothing written into the game folder
+    io.LogFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    RECT rc;
+    GetClientRect(g_hwnd, &rc);
+    float scale = (float)(rc.bottom - rc.top) / 1080.0f;
+    if (scale < 1.0f) scale = 1.0f;
+    if (scale > 2.5f) scale = 2.5f;
+    ImGui::StyleColorsDark();
+    ImGuiStyle &st = ImGui::GetStyle();
+    st.WindowRounding = 6;
+    st.FrameRounding = 4;
+    st.GrabRounding = 4;
+    st.ScaleAllSizes(scale);
+    if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 20.0f * scale))
+        io.Fonts->AddFontDefault();
+
+    ImGui_ImplWin32_Init(g_hwnd);
+    ImGui_ImplOpenGL3_Init("#version 130");
+    p_glBindFramebuffer = (PFN_BindFramebuffer)wglGetProcAddress("glBindFramebuffer");
+
+    g_prev_proc = (WNDPROC)SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)overlay_wndproc);
+    g_hint_until = GetTickCount() + 12000;
+    char tab[8];
+    if (GetEnvironmentVariableA("FIRETEAM_OVERLAY_TAB", tab, sizeof tab)) {
+        g_force_tab = atoi(tab);
+        set_visible(true);
+    }
+    g_ready = true;
+    LOGI("overlay: ready (F1)");
+}
+
+// ---------------------------------------------------------------- Display
+
+struct Res { int w, h; };
+static const Res k_res[] = {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
+
+static void tab_display(void) {
+    ImGui::SeparatorText("Window");
+    int mode = !g_cfg.windowed ? 2 : g_cfg.borderless ? 1 : 0;
+    bool pick = ImGui::RadioButton("Window", &mode, 0);
+    ImGui::SameLine();
+    pick |= ImGui::RadioButton("Borderless window", &mode, 1);
+    ImGui::SameLine();
+    pick |= ImGui::RadioButton("Fullscreen", &mode, 2);
+    if (pick) {
+        g_cfg.windowed = mode != 2;
+        if (mode != 2) g_cfg.borderless = mode == 1;
+        sdl_apply_display();
+        g_dirty = true;
+    }
+    ImGui::TextDisabled("Fullscreen switches the monitor to the game's resolution; the borderless window doesn't.");
+
+    char cur[64];
+    snprintf(cur, sizeof cur, "%d x %d", g_cfg.width, g_cfg.height);
+    if (ImGui::BeginCombo("Resolution", cur)) {
+        for (const Res &r : k_res) {
+            char lbl[64];
+            snprintf(lbl, sizeof lbl, "%d x %d", r.w, r.h);
+            bool sel = r.w == g_cfg.width && r.h == g_cfg.height;
+            if (ImGui::Selectable(lbl, sel) && !sel) {
+                g_cfg.width = r.w;
+                g_cfg.height = r.h;
+                g_dirty = true;
+                status("Resolution changes apply after a restart");
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(restart)");
+
+    ImGui::SeparatorText("Frame rate");
+    const char *vs[] = {"Off", "On", "Game's choice (off)"};
+    int vi = g_cfg.vsync < 0 ? 2 : g_cfg.vsync ? 1 : 0;
+    if (ImGui::Combo("VSync", &vi, vs, 3)) {
+        g_cfg.vsync = vi == 2 ? -1 : vi;
+        sdl_apply_vsync();
+        g_dirty = true;
+    }
+    if (ImGui::SliderInt("FPS cap", &g_cfg.fpscap, 0, 240, g_cfg.fpscap ? "%d" : "unlimited")) g_dirty = true;
+    ImGui::TextDisabled("Some drivers ignore vsync in a window; the cap works regardless (0 = unlimited).");
+
+    ImGui::SeparatorText("Mouse");
+    if (ImGui::Checkbox("Hide the Windows cursor over the game", &g_cfg.hidecursor)) {
+        sdl_show_cursor(!g_cfg.hidecursor);
+        g_dirty = true;
+    }
+}
+
+// ---------------------------------------------------------------- Controls
+
+static void tab_controls(void) {
+    if (g_capture_ctl >= 0) {
+        int src = input_capture_poll();
+        if (src >= 0) {
+            input_set_binding(g_capture_ctl, g_capture_slot, src);
+            g_capture_ctl = -1;
+            g_dirty = true;
+        }
+    }
+    ImGui::TextWrapped("Click a binding, then press a key, mouse button or controller button. "
+                       "Esc cancels. Player 1 aims with the mouse; player 2 with the first controller's sticks.");
+    if (ImGui::BeginTable("binds", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Bindings", ImGuiTableColumnFlags_WidthStretch, 2.6f);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
+        for (int c = 0; c < input_control_count(); c++) {
+            ImGui::PushID(c);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(input_control_label(c));
+            ImGui::TableNextColumn();
+            int n = 0;
+            for (int s = 0; s < INPUT_MAX_BIND; s++) {
+                int src = input_binding(c, s);
+                if (src < 0 && !(g_capture_ctl == c && g_capture_slot == s)) continue;
+                char name[64];
+                if (g_capture_ctl == c && g_capture_slot == s) snprintf(name, sizeof name, "press...");
+                else input_source_name(src, name, sizeof name);
+                ImGui::PushID(s);
+                if (n++) ImGui::SameLine();
+                if (ImGui::Button(name)) {
+                    g_capture_ctl = c;
+                    g_capture_slot = s;
+                    input_capture_begin();
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to change; right-click to remove");
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                    input_set_binding(c, s, -1);
+                    g_dirty = true;
+                }
+                ImGui::PopID();
+            }
+            int free_slot = -1;
+            for (int s = 0; s < INPUT_MAX_BIND && free_slot < 0; s++)
+                if (input_binding(c, s) < 0) free_slot = s;
+            if (free_slot >= 0 && !(g_capture_ctl == c && g_capture_slot == free_slot)) {
+                if (n) ImGui::SameLine();
+                if (ImGui::Button("+")) {
+                    g_capture_ctl = c;
+                    g_capture_slot = free_slot;
+                    input_capture_begin();
+                }
+            }
+            ImGui::TableNextColumn();
+            if (ImGui::SmallButton("Clear")) {
+                for (int s = INPUT_MAX_BIND - 1; s >= 0; s--) input_set_binding(c, s, -1);
+                g_dirty = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::Button("Reset all to defaults")) {
+        input_reset_bindings();
+        g_capture_ctl = -1;
+        g_dirty = true;
+    }
+}
+
+// ---------------------------------------------------------------- Operator
+
+static const struct { const char *group, *name, *label; } k_common[] = {
+    {"playerCost", "freeplay", "Free play"},
+    {"playerCost", "gameCost", "Cost to start"},
+    {"playerCost", "continueCost", "Cost to continue"},
+    {"coin", "coin0Value", "Coin 1 value"},
+    {"coin", "coin1Value", "Coin 2 value"},
+    {"sound", "gameVolume", "Game volume"},
+    {"sound", "attractVolume", "Attract volume"},
+    {"gameOptions", "minGameTime", "Minimum game time (s)"},
+    {"gameOptions", "subtitles", "Subtitles"},
+    {"gameOptions", "violence", "Violence"},
+    {"gameOptions", "HUDviolence", "HUD violence"},
+    {"hardware", "forcefeedback", "Force feedback"},
+};
+
+// One adjustment row: checkbox for 0/1, slider for small ranges, input otherwise.
+static void adj_row(const char *group, const char *name, const char *label) {
+    adj_info in;
+    if (!adj_get(group, name, &in)) return;
+    ImGui::PushID(group);
+    ImGui::PushID(name);
+    int v = in.value;
+    bool money = in.has_def && in.raw[6] == 100;
+    bool changed = false;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    if (in.has_def && in.min == 0 && in.max == 1) {
+        bool b = v != 0;
+        if (ImGui::Checkbox(label, &b)) { v = b; changed = true; }
+    } else if (in.has_def && !money && in.max - in.min <= 2000) {
+        ImGui::SliderInt(label, &v, in.min, in.max);
+        changed = ImGui::IsItemDeactivatedAfterEdit();
+    } else {
+        int step = in.has_def && in.step > 0 ? in.step : 1;
+        if (ImGui::InputInt(label, &v, step, step * 4)) changed = !ImGui::IsItemActive() || ImGui::IsKeyPressed(ImGuiKey_Enter);
+        if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
+    }
+    if (money) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("$%d.%02d", v / 100, v % 100);
+    }
+    if (in.has_def && v != in.def) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("default")) { v = in.def; changed = true; }
+    }
+    if (changed) {
+        if (in.has_def) {
+            if (v < in.min) v = in.min;
+            if (v > in.max) v = in.max;
+        }
+        if (v != in.value) {
+            bool ok = adj_set(group, name, v);
+            status(ok ? "%s/%s saved" : "Could not save %s/%s", group, name);
+        }
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+}
+
+static void tab_operator(void) {
+    ImGui::SeparatorText("Cabinet");
+    if (ImGui::Button("Insert coin")) input_pulse(INPUT_COIN1, 150);
+    ImGui::SameLine();
+    if (ImGui::Button("Service credit")) input_pulse(INPUT_SERVICE, 150);
+    ImGui::SameLine();
+    if (ImGui::Button("Open operator menu")) {
+        set_visible(false);
+        input_pulse(INPUT_TEST, 200);
+    }
+    ImGui::TextDisabled("The operator menu is the game's own (TEST button); it has diagnostics and factory setup.");
+
+    ImGui::SeparatorText("Common settings");
+    for (const auto &c : k_common) adj_row(c.group, c.name, c.label);
+
+    ImGui::SeparatorText("All operator adjustments");
+    static adj_item items[512];
+    int n = adj_list(items, 512);
+    if (!n) ImGui::TextDisabled("(available once the game has started)");
+    const char *open_group = nullptr;
+    bool open = false;
+    for (int i = 0; i < n; i++) {
+        if (!open_group || strcmp(open_group, items[i].group)) {
+            if (open_group && open) ImGui::TreePop();
+            open_group = items[i].group;
+            open = ImGui::TreeNode(open_group);
+        }
+        if (open) adj_row(items[i].group, items[i].name, items[i].name);
+    }
+    if (open_group && open) ImGui::TreePop();
+    ImGui::TextDisabled("Saved immediately by the game. Some take effect at the next game or after a restart.");
+}
+
+// ---------------------------------------------------------------- System
+
+static void tab_system(void) {
+    ImGui::SeparatorText("Boot");
+    if (ImGui::Checkbox("Skip the filesystem integrity check", &g_cfg.skipfiletest)) g_dirty = true;
+    ImGui::TextDisabled("The check always fails on a dumped game and then waits for TEST. Applies at the next start.");
+    if (ImGui::Checkbox("Calibrate the guns automatically", &g_cfg.guncal)) g_dirty = true;
+    ImGui::TextDisabled("Off: the game asks for gun calibration at boot. Applies at the next start.");
+
+    ImGui::SeparatorText("Keys");
+    if (ImGui::Checkbox("Esc closes the game", &g_cfg.escquit)) g_dirty = true;
+
+    ImGui::SeparatorText("Settings file");
+    ImGui::TextWrapped("%ls", g_cfg.ini_path);
+    if (ImGui::Button("Save now")) save_ini();
+}
+
+// ---------------------------------------------------------------- frame
+
+static void draw_settings(void) {
+    ImGuiIO &io = ImGui::GetIO();
+    ImVec2 size(io.DisplaySize.x * 0.55f, io.DisplaySize.y * 0.75f);
+    ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_FirstUseEver,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(0.94f);
+    bool open = true;
+    if (ImGui::Begin("Fireteam settings  (F1)", &open, ImGuiWindowFlags_NoCollapse)) {
+        if (ImGui::BeginTabBar("tabs")) {
+            ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
+            if (ImGui::BeginTabItem("Display", nullptr, g_force_tab == 0 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_display(); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Controls", nullptr, g_force_tab == 1 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_controls(); ImGui::EndTabItem(); }
+            else if (g_capture_ctl >= 0) g_capture_ctl = -1;
+            if (ImGui::BeginTabItem("Operator", nullptr, g_force_tab == 2 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_operator(); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("System", nullptr, g_force_tab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_system(); ImGui::EndTabItem(); }
+            ImGui::PopItemWidth();
+            ImGui::EndTabBar();
+            g_force_tab = -1;
+        }
+        ImGui::Separator();
+        if (GetTickCount() < g_status_until) ImGui::TextUnformatted(g_status);
+        else ImGui::TextDisabled(g_dirty ? "Unsaved changes are written to fireteam.ini when this closes." : "F1 or Esc closes.");
+    }
+    ImGui::End();
+    if (!open) set_visible(false);
+}
+
+static void draw_hint(void) {
+    ImGuiIO &io = ImGui::GetIO();
+    float pad = ImGui::GetFontSize();
+    ImGui::SetNextWindowPos(ImVec2(pad, io.DisplaySize.y - pad), ImGuiCond_Always, ImVec2(0, 1));
+    ImGui::SetNextWindowBgAlpha(0.6f);
+    ImGui::Begin("hint", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::TextUnformatted("Press F1 for settings");
+    ImGui::End();
+}
+
+extern "C" void overlay_frame(void) {
+    if (!g_ready) return;
+    bool hint = (int)(g_hint_until - GetTickCount()) > 0;
+    if (!g_visible && !hint) return;
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.MouseDrawCursor = g_visible && g_cfg.hidecursor;
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+    if (g_visible) draw_settings();
+    else draw_hint();
+    ImGui::Render();
+
+    // Draw into the window's back buffer whatever the game left bound.
+    GLint draw_fb = 0, draw_buf = 0;
+    glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &draw_fb);
+    glGetIntegerv(GL_DRAW_BUFFER, &draw_buf);
+    GLboolean srgb = glIsEnabled(0x8DB9 /* GL_FRAMEBUFFER_SRGB */);
+    if (p_glBindFramebuffer) p_glBindFramebuffer(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, 0);
+    glDrawBuffer(GL_BACK);
+    if (srgb) glDisable(0x8DB9);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (srgb) glEnable(0x8DB9);
+    if (p_glBindFramebuffer) p_glBindFramebuffer(0x8CA9, (GLuint)draw_fb);
+    glDrawBuffer((GLenum)draw_buf);
+}
