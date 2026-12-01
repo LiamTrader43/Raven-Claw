@@ -26,6 +26,7 @@ void *sdl_hwnd(void);          /* HWND of the game window */
 void sdl_apply_display(void);  /* g_cfg.windowed: window or exclusive fullscreen */
 void sdl_apply_vsync(void);    /* g_cfg.vsync */
 void sdl_show_cursor(bool show);
+void sdl_quit_game(const char *why);  /* exits the process at once */
 
 #ifdef __cplusplus
 }

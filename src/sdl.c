@@ -294,6 +294,13 @@ void sdl_apply_vsync(void) {
 }
 
 void sdl_show_cursor(bool show) { S.ShowCursor(show ? 1 : 0); }
+
+/* Closing the window or the overlay's Quit button. An arcade build never
+ * expects to exit, so its shutdown path is skipped. */
+void sdl_quit_game(const char *why) {
+    LOGI("quit (%s), exiting", why);
+    TerminateProcess(GetCurrentProcess(), 0);
+}
 int sdl_pad_button_from_name(const char *name) { return S.GameControllerGetButtonFromString(name); }
 
 int sdl_pad_axis(int pad, int axis) {
@@ -576,18 +583,7 @@ static SYSV int sh_SDL_PollEvent(uint8_t *ev) {
         if (!S.PollEvent(tmp)) return 0;
         uint32_t type;
         memcpy(&type, tmp, 4);
-        /* Closing the window (or Esc, unless escquit=0) ends the game. An
-         * arcade build never expects to exit, so skip its shutdown path. */
-        bool quit = type == 0x100;
-        if (type == 0x300 && g_cfg.escquit) {
-            int32_t scancode;
-            memcpy(&scancode, tmp + 16, 4);
-            quit = scancode == 41;  /* SDL_SCANCODE_ESCAPE */
-        }
-        if (quit) {
-            LOGI("SDL: quit requested, exiting");
-            TerminateProcess(GetCurrentProcess(), 0);
-        }
+        if (type == 0x100) sdl_quit_game("window closed");
         if (!event_known(type)) continue;
         if (ev) memcpy(ev, tmp, 56);
         return 1;

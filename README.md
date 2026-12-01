@@ -72,7 +72,6 @@ Optional settings:
 | `width`, `height` | `1920`, `1080` | resolution passed to the game as `-f<w>x<h>` |
 | `guncal` | `1` | apply the emulated guns' calibration and skip the calibration screen; `0` = calibrate in the game |
 | `hidecursor` | `1` | hide the Windows cursor over the game window (the game draws crosshairs) |
-| `escquit` | `1` | Esc closes the game (closing the window always does) |
 | `skipfiletest` | `1` | skip the boot-time filesystem integrity test |
 | `pausemenu` | `1` | the F1 settings overlay pauses the game while it is open |
 | `bind_<control>` | see below | replace a control's inputs |
@@ -92,8 +91,9 @@ overlay doesn't shoot).
   diagnostics and factory setup), the common operator settings (free play, prices, coin values,
   volumes, subtitles, ...) and every one of the game's 84 operator adjustments, grouped. These are
   the game's own settings: changes are saved by the game into `pm\g7\halo\pmuser\adj` right away.
-- **System**: pause while the overlay is open, skip the integrity check, automatic gun calibration,
-  Esc to quit.
+- **System**: pause while the overlay is open, skip the integrity check, automatic gun calibration.
+- **Quit game** (bottom right) ends the game after a confirmation. Closing the window also quits;
+  Esc doesn't.
 
 Display, controls and system settings are written to `fireteam.ini` when the overlay closes
 (comments and other lines in the file are kept).

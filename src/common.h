@@ -56,7 +56,6 @@ typedef struct {
     bool    borderless;     /* windowed mode without a frame */
     int     vsync;          /* 1 on, 0 off, -1 leave it to the game */
     int     fpscap;         /* frames per second limit, 0 = none */
-    bool    escquit;        /* Esc closes the game */
     bool    hidecursor;     /* hide the Windows cursor over the game window */
     bool    guncal;         /* apply the emulated guns' calibration (skip the calibration screen) */
     bool    skipfiletest;   /* skip the boot-time filesystem integrity test */

@@ -70,7 +70,6 @@ static void load_ini(const wchar_t *exe_dir) {
         else if (!_wcsicmp(k, L"vsync")) g_cfg.vsync = _wtoi(v);
         else if (!_wcsicmp(k, L"fpscap")) g_cfg.fpscap = _wtoi(v);
         else if (!_wcsicmp(k, L"guncal")) g_cfg.guncal = _wtoi(v) != 0;
-        else if (!_wcsicmp(k, L"escquit")) g_cfg.escquit = _wtoi(v) != 0;
         else if (!_wcsicmp(k, L"skipfiletest")) g_cfg.skipfiletest = _wtoi(v) != 0;
         else if (!_wcsicmp(k, L"pausemenu")) g_cfg.pausemenu = _wtoi(v) != 0;
         else if (!_wcsnicmp(k, L"bind_", 5) && g_cfg.nbinds < 32) {
@@ -109,7 +108,7 @@ bool config_save(const char *bind_lines) {
     struct { const char *key; int val; } kv[] = {
         {"windowed", g_cfg.windowed}, {"borderless", g_cfg.borderless}, {"vsync", g_cfg.vsync}, {"fpscap", g_cfg.fpscap},
         {"width", g_cfg.width}, {"height", g_cfg.height}, {"hidecursor", g_cfg.hidecursor},
-        {"escquit", g_cfg.escquit}, {"guncal", g_cfg.guncal}, {"skipfiletest", g_cfg.skipfiletest},
+        {"guncal", g_cfg.guncal}, {"skipfiletest", g_cfg.skipfiletest},
         {"pausemenu", g_cfg.pausemenu},
     };
     bool done[ARRAY_LEN(kv)] = {0};
@@ -134,6 +133,7 @@ bool config_save(const char *bind_lines) {
             size_t n = strlen(p);
             while (n && (p[n - 1] == '\n' || p[n - 1] == '\r')) p[--n] = 0;
             if (bind_lines && !_strnicmp(skip_ws(p), "bind_", 5)) continue;
+            if (key_is(p, "escquit")) continue;  /* removed setting: Esc no longer quits */
             bool replaced = false;
             for (size_t i = 0; i < ARRAY_LEN(kv); i++)
                 if (key_is(p, kv[i].key)) {
@@ -179,7 +179,6 @@ static void parse_config(void) {
     g_cfg.vsync = 1;
     g_cfg.fpscap = 60;
     g_cfg.guncal = true;
-    g_cfg.escquit = true;
     g_cfg.skipfiletest = true;
     g_cfg.pausemenu = true;
     g_cfg.hidecursor = true;

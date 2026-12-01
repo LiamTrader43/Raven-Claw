@@ -13,7 +13,8 @@
 //   Controls  rebinding of the cabinet controls
 //   Operator  coin/service/test buttons and the game's operator adjustments,
 //             saved by the game itself into pmuser/adj
-//   System    integrity check skip, gun calibration, Esc to quit
+//   System    pausing, integrity check skip, gun calibration
+// A Quit button (with a confirmation) at the bottom ends the game.
 // Settings that live in fireteam.ini are saved when the overlay closes.
 //
 // With pausemenu=1 (default) the game is paused while the overlay is open:
@@ -392,15 +393,35 @@ static void tab_system(void) {
     if (ImGui::Checkbox("Calibrate the guns automatically", &g_cfg.guncal)) g_dirty = true;
     ImGui::TextDisabled("Off: the game asks for gun calibration at boot. Applies at the next start.");
 
-    ImGui::SeparatorText("Keys");
-    if (ImGui::Checkbox("Esc closes the game", &g_cfg.escquit)) g_dirty = true;
-
     ImGui::SeparatorText("Settings file");
     ImGui::TextWrapped("%ls", g_cfg.ini_path);
     if (ImGui::Button("Save now")) save_ini();
 }
 
 // ---------------------------------------------------------------- frame
+
+// "Quit game", right-aligned on the status line, asks before quitting;
+// unsaved fireteam.ini settings are written first.
+static void draw_quit(void) {
+    const char *label = "Quit game";
+    float w = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - w);
+    if (ImGui::Button(label)) ImGui::OpenPopup("Quit?");
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Quit Halo: Fireteam Raven?");
+        ImGui::Spacing();
+        if (ImGui::Button("Quit", ImVec2(ImGui::GetFontSize() * 6, 0))) {
+            if (g_dirty) save_ini();
+            sdl_quit_game("Quit in the settings overlay");
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(ImGui::GetFontSize() * 6, 0))) ImGui::CloseCurrentPopup();
+        ImGui::SetItemDefaultFocus();
+        ImGui::EndPopup();
+    }
+}
 
 static void draw_settings(void) {
     ImGuiIO &io = ImGui::GetIO();
@@ -425,6 +446,7 @@ static void draw_settings(void) {
         ImGui::Separator();
         if (GetTickCount() < g_status_until) ImGui::TextUnformatted(g_status);
         else ImGui::TextDisabled(g_dirty ? "Unsaved changes are written to fireteam.ini when this closes." : "F1 or Esc closes.");
+        draw_quit();
     }
     ImGui::End();
     if (!open) set_visible(false);
