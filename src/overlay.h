@@ -14,6 +14,7 @@ void overlay_frame(void);
  * the game thread in its swap hook and keeps showing the game's last frame
  * (from the off-screen buffer, vfb.c) under the overlay. */
 bool overlay_wants_pause(void);
+bool overlay_visible(void);
 
 #ifdef __cplusplus
 }

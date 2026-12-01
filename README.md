@@ -72,6 +72,7 @@ Optional settings:
 | `width`, `height` | `1920`, `1080` | size of a (framed) window, which is also the resolution the game draws at; borderless and fullscreen use the monitor's resolution and the game draws at the largest 16:9 size that fits it |
 | `guncal` | `1` | apply the emulated guns' calibration and skip the calibration screen; `0` = calibrate in the game |
 | `hidecursor` | `1` | hide the Windows cursor over the game window (the game draws crosshairs) |
+| `lockmouse` | `1` | keep the cursor on the game's picture while the window has focus (freed while the F1 overlay is open) |
 | `skipfiletest` | `1` | skip the boot-time filesystem integrity test |
 | `pausemenu` | `1` | the F1 settings overlay pauses the game while it is open |
 | `bind_<control>` | see below | replace a control's inputs |
@@ -84,7 +85,7 @@ off; the game then keeps running but doesn't receive the cabinet controls, so cl
 overlay doesn't shoot).
 
 - **Display**: window (with a size), borderless window or fullscreen, vsync, frame-rate cap,
-  cursor; all apply immediately. Borderless and fullscreen use the monitor's resolution, and the
+  cursor, keeping the mouse inside the game; all apply immediately. Borderless and fullscreen use the monitor's resolution, and the
   game draws at the largest 16:9 size that fits it (the monitor's own on a 16:9 screen; on a
   2560x1080 ultrawide, 1920x1080 with black bars at the sides: the game is made for 16:9 cabinets
   and doesn't start at ultrawide sizes). A framed window can also be resized or maximised. The game

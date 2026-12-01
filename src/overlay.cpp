@@ -207,6 +207,8 @@ static void tab_display(void) {
         sdl_show_cursor(!g_cfg.hidecursor);
         g_dirty = true;
     }
+    if (ImGui::Checkbox("Keep the mouse inside the game while it has focus", &g_cfg.lockmouse)) g_dirty = true;
+    ImGui::TextDisabled("The mouse is free while this menu is open, and when you switch to another window.");
 }
 
 // ---------------------------------------------------------------- Controls
@@ -489,4 +491,5 @@ extern "C" void overlay_frame(void) {
 // ---------------------------------------------------------------- pausing
 
 // The paused game's last frame stays in the off-screen buffer (vfb.c).
+extern "C" bool overlay_visible(void) { return g_ready && g_visible; }
 extern "C" bool overlay_wants_pause(void) { return g_ready && g_visible && g_cfg.pausemenu && vfb_active(); }

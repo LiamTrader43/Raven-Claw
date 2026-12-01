@@ -76,6 +76,7 @@ static struct {
     void (*SetWindowResizable)(void *, int);
     void (*SetWindowSize)(void *, int, int);
     int (*SetWindowDisplayMode)(void *, const void *);
+    int (*SetWindowMouseRect)(void *, const void *);
 } S;
 
 static void *g_window;
@@ -175,6 +176,7 @@ void sdl_bridge_load(void) {
     BIND(SetWindowResizable, "SDL_SetWindowResizable");
     BIND(SetWindowSize, "SDL_SetWindowSize");
     BIND(SetWindowDisplayMode, "SDL_SetWindowDisplayMode");
+    BIND(SetWindowMouseRect, "SDL_SetWindowMouseRect");
 #undef BIND
     uint8_t v[3];
     S.GetVersion(v);
@@ -591,11 +593,43 @@ static void debug_shot(void *w) {
     }
 }
 
+/* lockmouse=1: the cursor stays on the game's picture (not the black bars)
+ * while the window has input focus. SDL applies the confinement only while
+ * the window is focused and re-applies it on focus, moves and resizes; it is
+ * lifted while the settings overlay is open so the window can be moved and
+ * resized. */
+static void update_mouse_lock(void) {
+    static struct { int x, y, w, h; } cur;
+    static bool locked;
+    bool want = g_cfg.lockmouse && !overlay_visible();
+    struct { int x, y, w, h; } r = {0, 0, 0, 0};
+    if (want) {
+        int ww, wh;
+        client_size(&ww, &wh);
+        vfb_rect(ww, wh, &r.x, &r.y, &r.w, &r.h);
+        want = r.w > 0 && r.h > 0;
+    }
+    if (!want) {
+        if (locked) S.SetWindowMouseRect(g_window, NULL);
+        locked = false;
+        return;
+    }
+    if (locked && !memcmp(&r, &cur, sizeof r)) return;
+    if (S.SetWindowMouseRect(g_window, &r)) {
+        STUB_ONCE("SDL_SetWindowMouseRect failed: %s", S.GetError());
+        return;
+    }
+    if (!locked) LOGI("mouse: kept inside %dx%d at %d,%d while the window has focus", r.w, r.h, r.x, r.y);
+    cur.x = r.x; cur.y = r.y; cur.w = r.w; cur.h = r.h;
+    locked = true;
+}
+
 static void window_upkeep(void) {
     if (g_place_at && (int)(GetTickCount() - g_place_at) >= 0) {
         g_place_at = 0;
         place_window();
     }
+    if (g_window) update_mouse_lock();
 }
 
 static SYSV int sh_SDL_PollEvent(uint8_t *ev);

@@ -83,6 +83,7 @@ static void load_ini(const wchar_t *exe_dir) {
             free(vu);
         }
         else if (!_wcsicmp(k, L"hidecursor")) g_cfg.hidecursor = _wtoi(v) != 0;
+        else if (!_wcsicmp(k, L"lockmouse")) g_cfg.lockmouse = _wtoi(v) != 0;
         else if (!_wcsicmp(k, L"args")) {
             char *a = wide_to_utf8(v);
             snprintf(g_cfg.args, sizeof g_cfg.args, "%s", a);
@@ -110,6 +111,7 @@ bool config_save(const char *bind_lines) {
     struct { const char *key; int val; } kv[] = {
         {"windowed", g_cfg.windowed}, {"borderless", g_cfg.borderless}, {"vsync", g_cfg.vsync}, {"fpscap", g_cfg.fpscap},
         {"width", g_cfg.width}, {"height", g_cfg.height}, {"hidecursor", g_cfg.hidecursor},
+        {"lockmouse", g_cfg.lockmouse},
         {"guncal", g_cfg.guncal}, {"skipfiletest", g_cfg.skipfiletest},
         {"pausemenu", g_cfg.pausemenu},
     };
@@ -184,6 +186,7 @@ static void parse_config(void) {
     g_cfg.skipfiletest = true;
     g_cfg.pausemenu = true;
     g_cfg.hidecursor = true;
+    g_cfg.lockmouse = true;
     load_ini(exe);
 
     int argc;

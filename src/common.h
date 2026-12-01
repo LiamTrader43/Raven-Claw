@@ -57,6 +57,7 @@ typedef struct {
     int     vsync;          /* 1 on, 0 off, -1 leave it to the game */
     int     fpscap;         /* frames per second limit, 0 = none */
     bool    hidecursor;     /* hide the Windows cursor over the game window */
+    bool    lockmouse;      /* keep the cursor on the game's picture while the window has focus */
     bool    guncal;         /* apply the emulated guns' calibration (skip the calibration screen) */
     bool    skipfiletest;   /* skip the boot-time filesystem integrity test */
     bool    pausemenu;      /* the settings overlay pauses the game while open */
