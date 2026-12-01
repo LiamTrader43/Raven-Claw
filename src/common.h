@@ -58,17 +58,23 @@ typedef struct {
     int     fpscap;         /* frames per second limit, 0 = none */
     bool    escquit;        /* Esc closes the game */
     bool    hidecursor;     /* hide the Windows cursor over the game window */
-    bool    guncal;
+    bool    guncal;         /* apply the emulated guns' calibration (skip the calibration screen) */
     bool    skipfiletest;   /* skip the boot-time filesystem integrity test */
+    bool    pausemenu;      /* the settings overlay pauses the game while open */
     wchar_t ini_path[1100]; /* fireteam.ini that was read (and that the overlay saves) */
     int     nbinds;         /* fireteam.ini bind_<control>=... lines */
     char    bind_key[32][32];
-    char    bind_val[32][128];         /* apply the emulated guns' calibration (skip the calibration screen) */
+    char    bind_val[32][128];
 } config_t;
 extern config_t g_cfg;
 /* Write the current settings back to fireteam.ini, keeping comments and
  * unrelated lines. `bind_lines` replaces every bind_ line (may be NULL). */
 bool config_save(const char *bind_lines);
+
+/* ---- pausing the game (sdl.c holds the game thread; these stop time) ---- */
+void lx_clock_pause(bool on);   /* freeze the clocks the game reads (shim/misc.c) */
+int64_t lx_realtime_ns(void);   /* the game's CLOCK_REALTIME, in ns since 1970 */
+void fmod_pause(bool on);       /* suspend or resume FMOD's mixer (shim/fmod.c) */
 
 /* ---- string helpers (util.c) ---- */
 wchar_t *utf8_to_wide(const char *s);          /* malloc'd */

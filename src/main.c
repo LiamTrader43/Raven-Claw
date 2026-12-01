@@ -72,6 +72,7 @@ static void load_ini(const wchar_t *exe_dir) {
         else if (!_wcsicmp(k, L"guncal")) g_cfg.guncal = _wtoi(v) != 0;
         else if (!_wcsicmp(k, L"escquit")) g_cfg.escquit = _wtoi(v) != 0;
         else if (!_wcsicmp(k, L"skipfiletest")) g_cfg.skipfiletest = _wtoi(v) != 0;
+        else if (!_wcsicmp(k, L"pausemenu")) g_cfg.pausemenu = _wtoi(v) != 0;
         else if (!_wcsnicmp(k, L"bind_", 5) && g_cfg.nbinds < 32) {
             char *ku = wide_to_utf8(k + 5), *vu = wide_to_utf8(v);
             snprintf(g_cfg.bind_key[g_cfg.nbinds], sizeof g_cfg.bind_key[0], "%s", ku);
@@ -109,6 +110,7 @@ bool config_save(const char *bind_lines) {
         {"windowed", g_cfg.windowed}, {"borderless", g_cfg.borderless}, {"vsync", g_cfg.vsync}, {"fpscap", g_cfg.fpscap},
         {"width", g_cfg.width}, {"height", g_cfg.height}, {"hidecursor", g_cfg.hidecursor},
         {"escquit", g_cfg.escquit}, {"guncal", g_cfg.guncal}, {"skipfiletest", g_cfg.skipfiletest},
+        {"pausemenu", g_cfg.pausemenu},
     };
     bool done[ARRAY_LEN(kv)] = {0};
 
@@ -179,6 +181,7 @@ static void parse_config(void) {
     g_cfg.guncal = true;
     g_cfg.escquit = true;
     g_cfg.skipfiletest = true;
+    g_cfg.pausemenu = true;
     g_cfg.hidecursor = true;
     load_ini(exe);
 

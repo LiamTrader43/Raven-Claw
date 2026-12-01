@@ -132,10 +132,9 @@ static SYSV int sh_pthread_join(lx_thread *t, void **ret) {
     return 0;
 }
 
+/* Deadlines are CLOCK_REALTIME as the game sees it (lags while paused). */
 static DWORD abstime_to_ms(const lx_timespec *abs) {
-    FILETIME ft;
-    GetSystemTimePreciseAsFileTime(&ft);
-    int64_t now_ns = ft_to_unix_sec(ft) * 1000000000LL + ft_to_unix_nsec(ft);
+    int64_t now_ns = lx_realtime_ns();
     int64_t when_ns = abs->tv_sec * 1000000000LL + abs->tv_nsec;
     int64_t ms = (when_ns - now_ns + 999999) / 1000000;
     return ms <= 0 ? 0 : ms > 0x7FFFFFFF ? INFINITE - 1 : (DWORD)ms;

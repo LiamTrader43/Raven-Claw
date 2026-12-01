@@ -74,12 +74,15 @@ Optional settings:
 | `hidecursor` | `1` | hide the Windows cursor over the game window (the game draws crosshairs) |
 | `escquit` | `1` | Esc closes the game (closing the window always does) |
 | `skipfiletest` | `1` | skip the boot-time filesystem integrity test |
+| `pausemenu` | `1` | the F1 settings overlay pauses the game while it is open |
 | `bind_<control>` | see below | replace a control's inputs |
 
 ## Settings overlay
 
-Press **F1** in the game for the settings overlay (F1 or Esc closes it). While it is open the game
-doesn't receive the cabinet controls, so clicking in it doesn't shoot.
+Press **F1** in the game for the settings overlay (F1 or Esc closes it). The game is paused while
+it is open: picture, game clock and sound stand still until it closes (`pausemenu=0` turns this
+off; the game then keeps running but doesn't receive the cabinet controls, so clicking in the
+overlay doesn't shoot).
 
 - **Display**: window, borderless window or fullscreen (switches immediately), resolution (after a
   restart), vsync, frame-rate cap, cursor.
@@ -89,7 +92,8 @@ doesn't receive the cabinet controls, so clicking in it doesn't shoot.
   diagnostics and factory setup), the common operator settings (free play, prices, coin values,
   volumes, subtitles, ...) and every one of the game's 84 operator adjustments, grouped. These are
   the game's own settings: changes are saved by the game into `pm\g7\halo\pmuser\adj` right away.
-- **System**: skip the integrity check, automatic gun calibration, Esc to quit.
+- **System**: pause while the overlay is open, skip the integrity check, automatic gun calibration,
+  Esc to quit.
 
 Display, controls and system settings are written to `fireteam.ini` when the overlay closes
 (comments and other lines in the file are kept).
@@ -185,6 +189,12 @@ Debugging aids, set as environment variables:
   tables of values (`0x1cc3cc0`) and definitions (`0x1cc3e00`, with default/min/max/step);
   `adj.c` enumerates them and saves through the game's own `0x540770`. The integrity check is
   skipped through the game's own skip flag (`0x1766d98`).
+- **Pausing.** While the overlay is open the swap hook doesn't return to the game: it keeps
+  presenting the game's last frame (copied with a framebuffer blit) under the overlay and handles
+  window messages. The game's `CLOCK_MONOTONIC` and `CLOCK_REALTIME` stop meanwhile and afterwards
+  run behind by the time paused (`shim/misc.c`), so the game sees no jump; FMOD's mixer is
+  suspended. The overlay's Insert coin and Service credit buttons let the game run until the
+  pulse is over.
 - **Paths.** `/pm/...` maps to `<root>\pm\...`, and `/tmp` and `/home` map to `pm\g7\halo\env\...`.
   `/proc/cpuinfo`, `/proc/meminfo`, `/dev/urandom` and a few `/sys` files are generated
   (`src/vfs.c`).

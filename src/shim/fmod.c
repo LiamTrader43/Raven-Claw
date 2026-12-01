@@ -136,10 +136,28 @@ static SYSV FRES studio_create(H *sys, unsigned version) {
     LOGI("FMOD::Studio::System::create = %d", r);
     return r;
 }
+static H g_studio_sys;  /* the game's Studio system, once initialised */
 static SYSV FRES studio_initialize(H s, int maxch, unsigned sflags, unsigned flags, void *extra) {
     FRES r = p_FMOD_Studio_System_Initialize()(s, maxch, sflags, flags, extra);
     LOGI("FMOD::Studio::System::initialize(%d, %#x, %#x) = %d", maxch, sflags, flags, r);
+    if (r == FMOD_OK) g_studio_sys = s;
     return r;
+}
+
+/* Pausing the game (settings overlay): suspending the mixer stops every
+ * sound and Studio's timelines, which are driven by the mix clock. Called on
+ * the game thread, which is the only one that calls into FMOD. */
+void fmod_pause(bool on) {
+    static bool paused;
+    if (on == paused || !g_studio_sys) return;
+    typedef FRES (*sys_fn)(H);
+    sys_fn fn = (sys_fn)GetProcAddress(g_core, on ? "FMOD_System_MixerSuspend" : "FMOD_System_MixerResume");
+    H core = NULL;
+    FRES r = fn ? p_FMOD_Studio_System_GetLowLevelSystem()(g_studio_sys, &core) : -1;
+    if (r == FMOD_OK) r = fn(core);
+    if (r == FMOD_OK) paused = on;
+    if (r == FMOD_OK) LOGI("FMOD: mixer %s", on ? "suspended" : "resumed");
+    else LOGW("FMOD: could not %s the mixer (%d)", on ? "suspend" : "resume", r);
 }
 static SYSV FRES studio_release(H s) { return p_FMOD_Studio_System_Release()(s); }
 static SYSV FRES studio_update(H s) { return p_FMOD_Studio_System_Update()(s); }

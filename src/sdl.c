@@ -412,13 +412,13 @@ static void capture_backbuffer(void *win) {
 /* fireteam.ini fpscap=N: pace presents to N per second. Drivers may ignore
  * the swap interval (vsync) for windowed OpenGL; this works regardless.
  * Sleeps in 1 ms steps (timeBeginPeriod(1) is active), then spins. */
-static void frame_limit(void) {
+static void frame_limit(int fps) {
     static LARGE_INTEGER freq, next;
-    if (g_cfg.fpscap <= 0) return;
+    if (fps <= 0) return;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    int64_t period = freq.QuadPart / g_cfg.fpscap;
+    int64_t period = freq.QuadPart / fps;
     if (!next.QuadPart || now.QuadPart - next.QuadPart > period) next.QuadPart = now.QuadPart;  /* (re)sync */
     next.QuadPart += period;
     for (;;) {
@@ -430,8 +430,7 @@ static void frame_limit(void) {
     }
 }
 
-static SYSV void sh_SDL_GL_SwapWindow(void *w) {
-    static uint64_t frames, last_log;
+static void debug_shot(void *w) {
     static DWORD shot_every, next_shot;
     static bool init;
     if (!init) {
@@ -439,10 +438,59 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
         char v[16];
         if (GetEnvironmentVariableA("FIRETEAM_SHOT", v, sizeof v)) shot_every = (DWORD)atoi(v) * 1000;
     }
-    frames++;
+    DWORD now = GetTickCount();
+    if (shot_every && (int)(now - next_shot) >= 0) {
+        capture_backbuffer(w);
+        next_shot = now + shot_every;
+    }
+}
+
+static void window_upkeep(void) {
     if (g_place_at && (int)(GetTickCount() - g_place_at) >= 0) {
         g_place_at = 0;
         place_window();
+    }
+}
+
+static SYSV int sh_SDL_PollEvent(uint8_t *ev);
+
+/* The settings overlay is open with pausemenu=1: hold the game thread here,
+ * after it presented its frame. The game's clocks stand still and FMOD's
+ * mixer is suspended; meanwhile the window keeps handling messages (SDL
+ * events are drained, apart from quit, which still exits) and shows the
+ * game's last frame with the overlay on top. A pulse from the overlay
+ * (Insert coin, Service credit) lets the game run until it is over. */
+static void hold_while_paused(void *w) {
+    LOGI("game paused (settings overlay)");
+    lx_clock_pause(true);
+    fmod_pause(true);
+    int fps = g_cfg.fpscap > 0 && g_cfg.fpscap < 60 ? g_cfg.fpscap : 60;
+    while (overlay_wants_pause() && !input_pulse_active()) {
+        uint8_t ev[56];
+        while (sh_SDL_PollEvent(ev)) {}
+        window_upkeep();
+        int cw = 0, ch = 0;
+        S.GetWindowSize(w, &cw, &ch);
+        overlay_show_frozen(cw, ch);
+        overlay_frame();
+        debug_shot(w);
+        S.GL_SwapWindow(w);
+        frame_limit(fps);
+    }
+    fmod_pause(false);
+    lx_clock_pause(false);
+    LOGI("game resumed");
+}
+
+static SYSV void sh_SDL_GL_SwapWindow(void *w) {
+    static uint64_t frames, last_log;
+    frames++;
+    window_upkeep();
+    bool hold = overlay_wants_pause() && !input_pulse_active();
+    if (hold) {
+        int fw = 0, fh = 0;
+        S.GetWindowSize(w, &fw, &fh);
+        hold = overlay_freeze(fw, fh);  /* before the overlay is drawn over it */
     }
     overlay_frame();
     DWORD now = GetTickCount();
@@ -489,12 +537,10 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
         LOGD("frame %llu", (unsigned long long)frames);
         last_log = now;
     }
-    if (shot_every && (int)(now - next_shot) >= 0) {
-        capture_backbuffer(w);
-        next_shot = now + shot_every;
-    }
+    debug_shot(w);
     S.GL_SwapWindow(w);
-    frame_limit();
+    frame_limit(g_cfg.fpscap);
+    if (hold) hold_while_paused(w);
 }
 /* The game draws its own crosshairs; hidecursor=1 (default) keeps the
  * Windows cursor hidden over the window whatever the game asks for. */

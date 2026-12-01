@@ -316,6 +316,12 @@ int input_capture_poll(void) {
 }
 
 void input_set_suspended(bool on) { g_suspended = on; }
+bool input_pulse_active(void) {
+    DWORD now = GetTickCount();
+    for (int c = 0; c < C_COUNT; c++)
+        if ((int)(g_pulse_until[c] - now) > 0) return true;
+    return false;
+}
 void input_pulse(int c, int ms) {
     if (c >= 0 && c < C_COUNT) g_pulse_until[c] = GetTickCount() + (DWORD)ms;
 }

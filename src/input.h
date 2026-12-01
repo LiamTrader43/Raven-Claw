@@ -26,6 +26,7 @@ int  input_capture_poll(void);
 /* While suspended (overlay open) the cabinet sees no PC input; pulses still work. */
 void input_set_suspended(bool on);
 void input_pulse(int c, int ms);
+bool input_pulse_active(void);           /* a pulse is still being held */
 enum { INPUT_TEST = 0, INPUT_SERVICE = 1, INPUT_COIN1 = 4 };
 
 #ifdef __cplusplus

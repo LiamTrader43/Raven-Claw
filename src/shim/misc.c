@@ -196,20 +196,63 @@ static SYSV int sh_unsetenv(const char *name) {
 }
 
 /* ================= time ================= */
-static void now_timespec(lx_timespec *ts) {
+/* While the settings overlay pauses the game, the game's wall and monotonic
+ * clocks stand still, and afterwards they run behind the real ones by the
+ * time spent paused, so the game never sees the pause as one long frame.
+ * `lag` is that difference in QueryPerformanceCounter ticks. */
+static SRWLOCK g_clock_lock = SRWLOCK_INIT;
+static int64_t g_paused_total, g_paused_since;
+
+static int64_t qpc_freq(void) {
+    static LARGE_INTEGER freq;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    return freq.QuadPart;
+}
+
+static int64_t qpc_now(void) {
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return c.QuadPart;
+}
+
+static int64_t clock_lag(int64_t now) {
+    AcquireSRWLockShared(&g_clock_lock);
+    int64_t lag = g_paused_total + (g_paused_since ? now - g_paused_since : 0);
+    ReleaseSRWLockShared(&g_clock_lock);
+    return lag;
+}
+
+void lx_clock_pause(bool on) {
+    int64_t now = qpc_now();
+    AcquireSRWLockExclusive(&g_clock_lock);
+    if (on && !g_paused_since) g_paused_since = now ? now : 1;
+    else if (!on && g_paused_since) {
+        g_paused_total += now - g_paused_since;
+        g_paused_since = 0;
+    }
+    ReleaseSRWLockExclusive(&g_clock_lock);
+}
+
+int64_t lx_realtime_ns(void) {
     FILETIME ft;
     GetSystemTimePreciseAsFileTime(&ft);
-    ts->tv_sec = ft_to_unix_sec(ft);
-    ts->tv_nsec = ft_to_unix_nsec(ft);
+    int64_t lag = clock_lag(qpc_now());
+    int64_t f = qpc_freq();
+    int64_t lag_ns = lag / f * 1000000000LL + lag % f * 1000000000LL / f;
+    return ft_to_unix_sec(ft) * 1000000000LL + ft_to_unix_nsec(ft) - lag_ns;
+}
+
+static void now_timespec(lx_timespec *ts) {
+    int64_t ns = lx_realtime_ns();
+    ts->tv_sec = ns / 1000000000LL;
+    ts->tv_nsec = ns % 1000000000LL;
 }
 
 static void mono_timespec(lx_timespec *ts) {
-    static LARGE_INTEGER freq;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    ts->tv_sec = c.QuadPart / freq.QuadPart;
-    ts->tv_nsec = (int64_t)((c.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart);
+    int64_t f = qpc_freq(), now = qpc_now();
+    int64_t c = now - clock_lag(now);
+    ts->tv_sec = c / f;
+    ts->tv_nsec = (int64_t)((c % f) * 1000000000LL / f);
 }
 
 static SYSV int64_t sh_time(int64_t *t) {
