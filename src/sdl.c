@@ -13,16 +13,22 @@
  *  - SDL_GetWindowWMInfo is answered locally: the game passes a 24-byte
  *    buffer sized for the X11 variant, and the Windows variant is larger;
  *  - in windowed mode (fireteam.ini windowed=1) the cabinet's fullscreen and
- *    borderless flags are removed and the window is centred. */
+ *    borderless flags are removed and the window is centred;
+ *  - the game draws into an off-screen buffer of the size it created the
+ *    window at (vfb.c), scaled into the window at every swap, so the window
+ *    can change size; SDL_GetWindowSize keeps reporting the original size
+ *    and window resize events are not passed on. */
 #include "sdl.h"
 #include "input.h"
 #include "adj.h"
 #include "overlay.h"
+#include "vfb.h"
 #include <windows.h>
 
 #define SDL_INIT_VIDEO 0x20u
 #define SDL_WINDOW_FULLSCREEN 0x1u
 #define SDL_WINDOW_BORDERLESS 0x10u
+#define SDL_WINDOW_RESIZABLE 0x20u
 #define SDL_WINDOW_FULLSCREEN_DESKTOP 0x1001u
 #define SDL_WINDOWPOS_CENTERED 0x2FFF0000
 
@@ -67,9 +73,13 @@ static struct {
     void (*SetWindowPosition)(void *, int, int);
     int (*GetWindowWMInfo)(void *, void *);
     void (*SetWindowBordered)(void *, int);
+    void (*SetWindowResizable)(void *, int);
+    void (*SetWindowSize)(void *, int, int);
+    int (*SetWindowDisplayMode)(void *, const void *);
 } S;
 
 static void *g_window;
+static int g_game_w, g_game_h;  /* the size the game created its window at */
 
 /* Centre the window on its monitor, keeping a framed window's title bar
  * inside the work area (a 1080-pixel game in a frame doesn't fit on a
@@ -81,15 +91,28 @@ static void place_window_soon(DWORD ms) {
     if (!g_place_at) g_place_at = 1;
 }
 void *sdl_hwnd(void);
+static void client_size(int *w, int *h);
 static void place_window(void) {
     HWND h = (HWND)sdl_hwnd();
     if (!h || !g_cfg.windowed) return;
     MONITORINFO mi = {sizeof mi};
     if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
-    RECT wr;
-    GetWindowRect(h, &wr);
-    int w = wr.right - wr.left, hgt = wr.bottom - wr.top;
     RECT area = g_cfg.borderless ? mi.rcMonitor : mi.rcWork;
+    RECT wr, cr;
+    GetWindowRect(h, &wr);
+    GetClientRect(h, &cr);
+    /* Too big for the screen (a 1080-line picture plus a title bar on a
+     * 1080-line monitor): shrink it, keeping the game's shape. */
+    int fw = (wr.right - wr.left) - cr.right, fh = (wr.bottom - wr.top) - cr.bottom;
+    int aw = (area.right - area.left) - fw, ah = (area.bottom - area.top) - fh;
+    if (vfb_active() && cr.right > 0 && cr.bottom > 0 && (cr.right > aw || cr.bottom > ah)) {
+        int nw = cr.right, nh = cr.bottom;
+        if (nw > aw) { nh = (int)((int64_t)nh * aw / nw); nw = aw; }
+        if (nh > ah) { nw = (int)((int64_t)nw * ah / nh); nh = ah; }
+        S.SetWindowSize(g_window, nw, nh);
+        GetWindowRect(h, &wr);
+    }
+    int w = wr.right - wr.left, hgt = wr.bottom - wr.top;
     int x = area.left + ((area.right - area.left) - w) / 2;
     int y = area.top + ((area.bottom - area.top) - hgt) / 2;
     if (y < area.top) y = area.top;
@@ -149,6 +172,9 @@ void sdl_bridge_load(void) {
     BIND(SetWindowPosition, "SDL_SetWindowPosition");
     BIND(GetWindowWMInfo, "SDL_GetWindowWMInfo");
     BIND(SetWindowBordered, "SDL_SetWindowBordered");
+    BIND(SetWindowResizable, "SDL_SetWindowResizable");
+    BIND(SetWindowSize, "SDL_SetWindowSize");
+    BIND(SetWindowDisplayMode, "SDL_SetWindowDisplayMode");
 #undef BIND
     uint8_t v[3];
     S.GetVersion(v);
@@ -230,9 +256,17 @@ static SYSV void sh_SDL_JoystickClose(fake_joystick *j) {
 /* ---- PC input state for the emulated cabinet (input.c) ---- */
 const uint8_t *sdl_keyboard_state(int *n) { return S.GetKeyboardState ? S.GetKeyboardState(n) : NULL; }
 
+/* Position relative to the game's picture, which may be scaled and centred
+ * in the window (vfb.c); *w x *h is the picture's size on screen. */
 uint32_t sdl_mouse_state(int *x, int *y, int *w, int *h) {
     uint32_t b = S.GetMouseState(x, y);
-    if (g_window) S.GetWindowSize(g_window, w, h);
+    if (g_window) {
+        int ww = 0, wh = 0, rx, ry;
+        client_size(&ww, &wh);
+        vfb_rect(ww, wh, &rx, &ry, w, h);
+        *x -= rx;
+        *y -= ry;
+    }
     return b;
 }
 
@@ -269,24 +303,107 @@ const char *sdl_pad_button_string(int b) {
 void *sdl_window(void) { return g_window; }
 
 void *sdl_hwnd(void) {
+    static void *hwnd, *for_window;
     if (!g_window) return NULL;
+    if (hwnd && for_window == g_window) return hwnd;
     uint8_t info[256] = {0};
     info[0] = 2; info[1] = 0; info[2] = 18;  /* SDL_version: anything >= 2.0.6 fills the Windows fields */
     if (!S.GetWindowWMInfo(g_window, info)) return NULL;
-    void *hwnd;
     memcpy(&hwnd, info + 8, sizeof hwnd);
+    for_window = g_window;
     return hwnd;
 }
 
+/* The window's drawable size, from Windows: SDL's own idea of it can run
+ * ahead of the real window while a fullscreen mode change settles. */
+static void client_size(int *w, int *h) {
+    RECT r = {0};
+    HWND hw = (HWND)sdl_hwnd();
+    if (hw) GetClientRect(hw, &r);
+    *w = r.right;
+    *h = r.bottom;
+}
+
+/* A monitor's desktop resolution in pixels: the window's monitor, or the
+ * primary one before there is a window. From the display settings, so it is
+ * right whatever the process's DPI awareness and while a fullscreen mode is
+ * active. */
+void sdl_monitor_size(int *w, int *h) {
+    HWND hw = g_window ? (HWND)sdl_hwnd() : NULL;
+    POINT origin = {0, 0};
+    HMONITOR mon = hw ? MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    DEVMODEW dm;
+    memset(&dm, 0, sizeof dm);
+    dm.dmSize = sizeof dm;
+    if (GetMonitorInfoW(mon, (MONITORINFO *)&mi) &&
+        (EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm) ||
+         EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) &&
+        dm.dmPelsWidth && dm.dmPelsHeight) {
+        *w = (int)dm.dmPelsWidth;
+        *h = (int)dm.dmPelsHeight;
+        return;
+    }
+    *w = GetSystemMetrics(SM_CXSCREEN);
+    *h = GetSystemMetrics(SM_CYSCREEN);
+}
+
+/* The resolution the game draws at (passed as -f<w>x<h> at start). In a
+ * window: the window size setting. Borderless and fullscreen: the largest
+ * 16:9 size that fits the monitor (the monitor's own on a 16:9 screen); the
+ * game is made for 16:9 cabinets and doesn't start at ultrawide sizes. */
+void sdl_game_size(int *w, int *h) {
+    if (g_cfg.windowed && !g_cfg.borderless) {
+        *w = g_cfg.width;
+        *h = g_cfg.height;
+        return;
+    }
+    int mw, mh;
+    sdl_monitor_size(&mw, &mh);
+    if ((int64_t)mw * 9 > (int64_t)mh * 16) {
+        *h = mh;
+        *w = (int)((int64_t)mh * 16 / 9) & ~1;
+    } else {
+        *w = mw;
+        *h = (int)((int64_t)mw * 9 / 16) & ~1;
+    }
+}
+
+/* Window: the window size setting, framed and resizable. Borderless: a
+ * frameless window covering the monitor. Fullscreen: exclusive, at the
+ * monitor's desktop resolution. The game's picture is scaled into each. */
 void sdl_apply_display(void) {
     if (!g_window) return;
+    int mw, mh;
+    sdl_monitor_size(&mw, &mh);
     if (g_cfg.windowed) {
         S.SetWindowFullscreen(g_window, 0);
         S.SetWindowBordered(g_window, !g_cfg.borderless);
+        S.SetWindowResizable(g_window, vfb_active() && !g_cfg.borderless);
+        if (vfb_active()) {
+            if (g_cfg.borderless) S.SetWindowSize(g_window, mw, mh);
+            else S.SetWindowSize(g_window, g_cfg.width, g_cfg.height);
+        }
         place_window_soon(500);
     } else {
+        struct { uint32_t format; int w, h, refresh; void *driverdata; } mode = {0, mw, mh, 0, NULL};
+        if (vfb_active()) {
+            S.SetWindowSize(g_window, mw, mh);
+            S.SetWindowDisplayMode(g_window, &mode);
+        }
         S.SetWindowFullscreen(g_window, SDL_WINDOW_FULLSCREEN);
     }
+}
+
+/* The window size setting (g_cfg.width x height), applied in window mode;
+ * borderless and fullscreen use the monitor's resolution. The game keeps
+ * drawing at the size it started with, scaled to fit. */
+void sdl_apply_size(void) {
+    if (!g_window || !vfb_active() || !g_cfg.windowed || g_cfg.borderless) return;
+    S.SetWindowSize(g_window, g_cfg.width, g_cfg.height);
+    place_window_soon(300);
 }
 
 void sdl_apply_vsync(void) {
@@ -308,7 +425,17 @@ int sdl_pad_axis(int pad, int axis) {
     return S.GameControllerGetAxis(g_pads[pad], axis);
 }
 
-static SYSV void sh_SDL_GetWindowSize(void *w, int *x, int *y) { S.GetWindowSize(w, x, y); }
+/* The game sizes everything from this: it keeps its original size. */
+static SYSV void sh_SDL_GetWindowSize(void *w, int *x, int *y) {
+    if (w && w == g_window && vfb_active()) {
+        int vw, vh;
+        vfb_size(&vw, &vh);
+        if (x) *x = vw;
+        if (y) *y = vh;
+        return;
+    }
+    S.GetWindowSize(w, x, y);
+}
 
 static SYSV int sh_SDL_GL_SetAttribute(int attr, int value) {
     int rc = S.GL_SetAttribute(attr, value);
@@ -318,17 +445,28 @@ static SYSV int sh_SDL_GL_SetAttribute(int attr, int value) {
 
 static SYSV void *sh_SDL_CreateWindow(const char *title, int x, int y, int w, int h, uint32_t flags) {
     uint32_t orig = flags;
+    /* w x h is the game's resolution (-f, from sdl_game_size), which it draws
+     * at; borderless and fullscreen windows take the monitor's size and the
+     * picture is scaled into them (vfb.c). */
+    int cw = w, ch = h;
+    if (!g_cfg.windowed || g_cfg.borderless) sdl_monitor_size(&cw, &ch);
     if (g_cfg.windowed) {
         flags &= ~(SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_BORDERLESS);
-        if (g_cfg.borderless) flags |= SDL_WINDOW_BORDERLESS;
+        flags |= g_cfg.borderless ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE;
         x = y = SDL_WINDOWPOS_CENTERED;
+    } else {
+        flags = (flags & ~SDL_WINDOW_FULLSCREEN_DESKTOP) | SDL_WINDOW_FULLSCREEN;
     }
-    void *win = S.CreateWin(title, x, y, w, h, flags);
-    if (win) g_window = win;
+    void *win = S.CreateWin(title, x, y, cw, ch, flags);
+    if (win) {
+        g_window = win;
+        g_game_w = w;
+        g_game_h = h;
+    }
     if (win && g_cfg.windowed) place_window_soon(100);
     if (win && g_cfg.hidecursor) S.ShowCursor(0);
-    LOGI("SDL_CreateWindow(\"%s\", %dx%d, flags %#x -> %#x) = %p%s%s", title ? title : "", w, h, orig, flags, win,
-         win ? "" : ": ", win ? "" : S.GetError());
+    LOGI("SDL_CreateWindow(\"%s\", %dx%d -> %dx%d, flags %#x -> %#x) = %p%s%s", title ? title : "", w, h, cw, ch, orig,
+         flags, win, win ? "" : ": ", win ? "" : S.GetError());
     return win;
 }
 
@@ -341,6 +479,7 @@ static SYSV void *sh_SDL_GL_CreateContext(void *win) {
     const char *(WINAPI *get_string)(unsigned) = (void *)GetProcAddress(GetModuleHandleW(L"opengl32.dll"), "glGetString");
     if (get_string)
         LOGI("OpenGL: %s / %s / %s", get_string(0x1F00), get_string(0x1F01), get_string(0x1F02));
+    vfb_init(g_game_w, g_game_h);
     overlay_init();
     if (g_cfg.vsync >= 0) {
         int rc = S.GL_SetSwapInterval(g_cfg.vsync);
@@ -375,7 +514,7 @@ static void capture_backbuffer(void *win) {
     bind_fn bind_buf = (bind_fn)wglGetProcAddress("glBindBuffer");
     if (!read_pixels || !get_iv || !bind_fb || !bind_buf) return;
     int w = 0, h = 0;
-    S.GetWindowSize(win, &w, &h);
+    client_size(&w, &h);
     if (w <= 0 || h <= 0) return;
     int fb = 0, pbo = 0, align = 4, rb = 0;
     get_iv(0x8CAA, &fb);   /* GL_READ_FRAMEBUFFER_BINDING */
@@ -465,8 +604,15 @@ static SYSV int sh_SDL_PollEvent(uint8_t *ev);
  * after it presented its frame. The game's clocks stand still and FMOD's
  * mixer is suspended; meanwhile the window keeps handling messages (SDL
  * events are drained, apart from quit, which still exits) and shows the
- * game's last frame with the overlay on top. A pulse from the overlay
- * (Insert coin, Service credit) lets the game run until it is over. */
+ * game's last frame, still in the off-screen buffer, with the overlay on
+ * top. A pulse from the overlay (Insert coin, Service credit) lets the game
+ * run until it is over. */
+static void present(void *w) {
+    int ww = 0, wh = 0;
+    client_size(&ww, &wh);
+    vfb_present(ww, wh);
+}
+
 static void hold_while_paused(void *w) {
     LOGI("game paused (settings overlay)");
     lx_clock_pause(true);
@@ -476,9 +622,7 @@ static void hold_while_paused(void *w) {
         uint8_t ev[56];
         while (sh_SDL_PollEvent(ev)) {}
         window_upkeep();
-        int cw = 0, ch = 0;
-        S.GetWindowSize(w, &cw, &ch);
-        overlay_show_frozen(cw, ch);
+        present(w);
         overlay_frame();
         debug_shot(w);
         S.GL_SwapWindow(w);
@@ -494,11 +638,7 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
     frames++;
     window_upkeep();
     bool hold = overlay_wants_pause() && !input_pulse_active();
-    if (hold) {
-        int fw = 0, fh = 0;
-        S.GetWindowSize(w, &fw, &fh);
-        hold = overlay_freeze(fw, fh);  /* before the overlay is drawn over it */
-    }
+    present(w);
     overlay_frame();
     DWORD now = GetTickCount();
     if (frames == 1) LOGI("first frame presented");
@@ -510,8 +650,9 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
         adj_dumped = true;
         adj_debug_dump();
     }
-    /* Testing aids: FIRETEAM_ADJSET="group/name=value" and FIRETEAM_SAVECFG=1
-     * exercise the overlay's write paths 30 s in. */
+    /* Testing aids: FIRETEAM_ADJSET="group/name=value", FIRETEAM_TESTFS=1,
+     * FIRETEAM_TESTSIZE=<w>x<h> and FIRETEAM_SAVECFG=1 exercise the overlay's
+     * write paths 30 s in. */
     static bool test_done, test2_done;
     if (test_done && !test2_done && now - first_tick > 38000 && GetEnvironmentVariableA("FIRETEAM_TESTFS", NULL, 0)) {
         test2_done = true;
@@ -533,6 +674,10 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
             g_cfg.windowed = !g_cfg.windowed;
             sdl_apply_display();
             LOGI("test: display mode -> %s", g_cfg.windowed ? "windowed" : "fullscreen");
+        }
+        if (GetEnvironmentVariableA("FIRETEAM_TESTSIZE", buf, sizeof buf) && sscanf(buf, "%dx%d", &g_cfg.width, &g_cfg.height) == 2) {
+            sdl_apply_size();
+            LOGI("test: window size -> %dx%d", g_cfg.width, g_cfg.height);
         }
         if (GetEnvironmentVariableA("FIRETEAM_SAVECFG", NULL, 0)) {
             char *b = input_bind_lines();
@@ -585,6 +730,8 @@ static SYSV int sh_SDL_PollEvent(uint8_t *ev) {
         memcpy(&type, tmp, 4);
         if (type == 0x100) sdl_quit_game("window closed");
         if (!event_known(type)) continue;
+        /* The game keeps its size when the window is resized (vfb.c). */
+        if (type == 0x200 && (tmp[12] == 5 || tmp[12] == 6) && vfb_active()) continue;
         if (ev) memcpy(ev, tmp, 56);
         return 1;
     }

@@ -4,9 +4,11 @@
  * asks for ~2800 names). For those, a System V -> Microsoft x64 thunk is
  * generated around the driver's function. A thunk only depends on which
  * arguments are floating point, which comes from gl_sigs.inc (generated
- * from Khronos' glext.h by tools/gen_glsigs.py). */
+ * from Khronos' glext.h by tools/gen_glsigs.py). The calls that name the
+ * window's framebuffer are wrapped by vfb.c instead. */
 #include "lx.h"
 #include "registry.h"
+#include "../vfb.h"
 #include <windows.h>
 #include <GL/gl.h>
 
@@ -49,14 +51,12 @@ GLV(glReadPixels, (GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, v
 GLV(glStencilMask, (GLuint m), (m))
 GLV(glTexParameterfv, (GLenum t, GLenum p, const GLfloat *v), (t, p, v))
 GLW(GLboolean, glAreTexturesResident, (GLsizei n, const GLuint *t, GLboolean *r), (n, t, r))
-GLV(glDrawBuffer, (GLenum m), (m))
 GLV(glStencilFunc, (GLenum f, GLint r, GLuint m), (f, r, m))
 GLV(glTexParameteri, (GLenum t, GLenum p, GLint v), (t, p, v))
 GLV(glStencilOp, (GLenum a, GLenum b, GLenum c), (a, b, c))
 GLV(glEnableClientState, (GLenum a), (a))
 GLV(glClearStencil, (GLint s), (s))
 GLV(glLightModelfv, (GLenum p, const GLfloat *v), (p, v))
-GLV(glGetIntegerv, (GLenum p, GLint *v), (p, v))
 GLV(glFinish, (void), ())
 GLV(glGetTexLevelParameteriv, (GLenum t, GLint l, GLenum p, GLint *v), (t, l, p, v))
 GLV(glAlphaFunc, (GLenum f, GLclampf r), (f, r))
@@ -73,7 +73,6 @@ GLV(glDrawArrays, (GLenum m, GLint f, GLsizei c), (m, f, c))
 GLV(glLoadMatrixf, (const GLfloat *m), (m))
 GLV(glBindTexture, (GLenum t, GLuint x), (t, x))
 GLV(glCullFace, (GLenum m), (m))
-GLV(glReadBuffer, (GLenum m), (m))
 
 /* ---- GLU ---- */
 static SYSV const GLubyte *sh_gluErrorString(GLenum e) {
@@ -232,12 +231,12 @@ static const shim_entry k_gl[] = {
     SHIM(glFrontFace), SHIM(glOrtho), SHIM(glTranslatef), SHIM(glPointSize), SHIM(glGenTextures), SHIM(glPolygonMode),
     SHIM(glTexParameteriv), SHIM(glViewport), SHIM(glGetString), SHIM(glDepthMask), SHIM(glPolygonOffset),
     SHIM(glTexParameterf), SHIM(glEnable), SHIM(glClear), SHIM(glScissor), SHIM(glReadPixels), SHIM(glStencilMask),
-    SHIM(glTexParameterfv), SHIM(glAreTexturesResident), SHIM(glDrawBuffer), SHIM(glStencilFunc), SHIM(glTexParameteri),
-    SHIM(glStencilOp), SHIM(glEnableClientState), SHIM(glClearStencil), SHIM(glLightModelfv), SHIM(glGetIntegerv),
+    SHIM(glTexParameterfv), SHIM(glAreTexturesResident), SHIM(glStencilFunc), SHIM(glTexParameteri),
+    SHIM(glStencilOp), SHIM(glEnableClientState), SHIM(glClearStencil), SHIM(glLightModelfv), 
     SHIM(glFinish), SHIM(glGetTexLevelParameteriv), SHIM(glAlphaFunc), SHIM(glDisable), SHIM(glCopyTexSubImage2D),
     SHIM(glLightModeli), SHIM(glPixelStorei), SHIM(glTexCoordPointer), SHIM(glDeleteTextures), SHIM(glGetError),
     SHIM(glTexImage2D), SHIM(glBlendFunc), SHIM(glDrawArrays), SHIM(glLoadMatrixf), SHIM(glBindTexture),
-    SHIM(glCullFace), SHIM(glReadBuffer),
+    SHIM(glCullFace),
     SHIM(gluErrorString), SHIM(gluBuild2DMipmaps),
     SHIM(glXGetProcAddressARB), SHIM_AS("glXGetProcAddress", sh_glXGetProcAddressARB), SHIM(glXQueryVersion),
     SHIM(glXGetClientString),
@@ -246,4 +245,5 @@ static const shim_entry k_gl[] = {
 SHIM_TABLE(gl) {
     thunk_selftest();
     REGISTER_TABLE(k_gl);
+    vfb_register();  /* glDrawBuffer, glReadBuffer, glGetIntegerv and framebuffer binding */
 }

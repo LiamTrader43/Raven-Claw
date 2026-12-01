@@ -43,10 +43,12 @@ static void trim(wchar_t *s) {
     if (k) memmove(s, s + k, (wcslen(s + k) + 1) * sizeof *s);
 }
 
-/* fireteam.ini next to the exe:  root=...  tplibs=...  loglevel=...  args=... */
+/* fireteam.ini next to the exe:  root=...  tplibs=...  loglevel=...  args=...
+ * (FIRETEAM_INI=<path> reads and saves another file, for testing). */
 static void load_ini(const wchar_t *exe_dir) {
     wchar_t path[1100];
-    swprintf(path, ARRAY_LEN(path), L"%ls\\fireteam.ini", exe_dir);
+    if (!GetEnvironmentVariableW(L"FIRETEAM_INI", path, ARRAY_LEN(path)) || !path[0])
+        swprintf(path, ARRAY_LEN(path), L"%ls\\fireteam.ini", exe_dir);
     wcsncpy(g_cfg.ini_path, path, ARRAY_LEN(g_cfg.ini_path) - 1);
     FILE *f = _wfopen(path, L"r, ccs=UTF-8");
     if (!f) return;
@@ -359,7 +361,9 @@ static DWORD WINAPI game_thread(void *arg) {
 
     /* Linux argv/envp. The cabinet runs: game2 -f<resolution> -n */
     static char res_arg[64];
-    snprintf(res_arg, sizeof res_arg, "-f%dx%d", g_cfg.width, g_cfg.height);
+    int game_w, game_h;
+    sdl_game_size(&game_w, &game_h);
+    snprintf(res_arg, sizeof res_arg, "-f%dx%d", game_w, game_h);
     static char *argv_buf[32] = {"/pm/g7/halo/game2", res_arg, "-n"};
     int gargc = 3;
     if (g_cfg.args[0]) {

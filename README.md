@@ -65,11 +65,11 @@ Optional settings:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `windowed` | `1` | `1` = a window; `0` = exclusive fullscreen at the game's resolution |
-| `borderless` | `0` | with `windowed=1`: a frameless window, centred at full height (good on ultrawides) |
+| `windowed` | `1` | `1` = a window; `0` = exclusive fullscreen at the monitor's resolution |
+| `borderless` | `0` | with `windowed=1`: a frameless window covering the monitor, at its resolution |
 | `vsync` | `1` | `1` on, `0` off, `-1` whatever the game asks for (it asks for off) |
 | `fpscap` | `60` | frame rate limit, `0` = none (some drivers ignore vsync for windowed OpenGL) |
-| `width`, `height` | `1920`, `1080` | resolution passed to the game as `-f<w>x<h>` |
+| `width`, `height` | `1920`, `1080` | size of a (framed) window, which is also the resolution the game draws at; borderless and fullscreen use the monitor's resolution and the game draws at the largest 16:9 size that fits it |
 | `guncal` | `1` | apply the emulated guns' calibration and skip the calibration screen; `0` = calibrate in the game |
 | `hidecursor` | `1` | hide the Windows cursor over the game window (the game draws crosshairs) |
 | `skipfiletest` | `1` | skip the boot-time filesystem integrity test |
@@ -83,8 +83,14 @@ it is open: picture, game clock and sound stand still until it closes (`pausemen
 off; the game then keeps running but doesn't receive the cabinet controls, so clicking in the
 overlay doesn't shoot).
 
-- **Display**: window, borderless window or fullscreen (switches immediately), resolution (after a
-  restart), vsync, frame-rate cap, cursor.
+- **Display**: window (with a size), borderless window or fullscreen, vsync, frame-rate cap,
+  cursor; all apply immediately. Borderless and fullscreen use the monitor's resolution, and the
+  game draws at the largest 16:9 size that fits it (the monitor's own on a 16:9 screen; on a
+  2560x1080 ultrawide, 1920x1080 with black bars at the sides: the game is made for 16:9 cabinets
+  and doesn't start at ultrawide sizes). A framed window can also be resized or maximised. The game
+  keeps drawing at the resolution it started with and the picture is scaled to fit (aiming follows
+  the picture); a different resolution becomes the game's own at the next start. A window too big
+  for the screen with its title bar is shrunk to fit.
 - **Controls**: click a binding and press a key, mouse button or controller button; right-click a
   binding to remove it; `+` adds one.
 - **Operator**: Insert coin, Service credit, and Open operator menu (the game's own TEST menu with
@@ -137,9 +143,12 @@ Debugging aids, set as environment variables:
   For example: `20000:test,20300:test-`.
 - `FIRETEAM_INPUTPROBE=1` logs each input ID the game polls and dumps its input mapping table.
 - `FIRETEAM_OVERLAY_TAB=<0-3>` opens the overlay at startup on that tab.
+- `FIRETEAM_INI=<path>` reads (and saves) another settings file instead of `fireteam.ini`, and
+  `FIRETEAM_NOSOUND=1` opens no audio device, for unattended test runs.
 - `FIRETEAM_ADJDUMP=1` logs every operator adjustment with its range 40 s in.
-- `FIRETEAM_ADJSET=<group>/<name>=<value>`, `FIRETEAM_SAVECFG=1` and `FIRETEAM_TESTFS=1` exercise the
-  overlay's write paths 30 s in (set an adjustment, save `fireteam.ini`, toggle fullscreen and back).
+- `FIRETEAM_ADJSET=<group>/<name>=<value>`, `FIRETEAM_SAVECFG=1`, `FIRETEAM_TESTFS=1` and
+  `FIRETEAM_TESTSIZE=<w>x<h>` exercise the overlay's write paths 30 s in (set an adjustment, save
+  `fireteam.ini`, toggle fullscreen and back, change the resolution).
 
 ## How it works
 
@@ -189,8 +198,15 @@ Debugging aids, set as environment variables:
   tables of values (`0x1cc3cc0`) and definitions (`0x1cc3e00`, with default/min/max/step);
   `adj.c` enumerates them and saves through the game's own `0x540770`. The integrity check is
   skipped through the game's own skip flag (`0x1766d98`).
+- **Resizing.** The game sizes its render targets once, from the window it creates, so it draws
+  into an off-screen framebuffer of that size instead of the window (`vfb.c`), and the swap hook
+  scales it into the window with a blit. Every GL call that names the window's framebuffer is
+  redirected (`glBindFramebuffer(..., 0)`, `glDrawBuffer`/`glReadBuffer(GL_BACK)`,
+  `glGetIntegerv` of the bindings, ...), `SDL_GetWindowSize` keeps returning the original size and
+  window resize events are dropped, so the game never notices. The buffer copies the window's
+  format, including its sRGB encoding.
 - **Pausing.** While the overlay is open the swap hook doesn't return to the game: it keeps
-  presenting the game's last frame (copied with a framebuffer blit) under the overlay and handles
+  presenting the game's last frame (still in the off-screen buffer) under the overlay and handles
   window messages. The game's `CLOCK_MONOTONIC` and `CLOCK_REALTIME` stop meanwhile and afterwards
   run behind by the time paused (`shim/misc.c`), so the game sees no jump; FMOD's mixer is
   suspended. The overlay's Insert coin and Service credit buttons let the game run until the
@@ -208,6 +224,7 @@ src/game.c        version-specific fixes for 3.11 (import table, HASP and SDL re
 src/sdl.c         SDL bridge to SDL2.dll, frame pacing, quit handling, debug screenshots
 src/input.c       emulated RIO2 I/O board, bindings, gun calibration, scripted input
 src/overlay.cpp   F1 settings overlay (Dear ImGui)
+src/vfb.c         off-screen buffer the game draws into, scaled to the window
 src/adj.c         the game's operator adjustments: list, read, write
 src/loader.c      on-demand loading of Linux .so files (libstdc++, LAPACK, ...)
 src/fmt.c         printf/scanf engines over a System V va_list

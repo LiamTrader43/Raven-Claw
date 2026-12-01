@@ -25,6 +25,9 @@ void *sdl_window(void);
 void *sdl_hwnd(void);          /* HWND of the game window */
 void sdl_apply_display(void);  /* g_cfg.windowed: window or exclusive fullscreen */
 void sdl_apply_vsync(void);    /* g_cfg.vsync */
+void sdl_apply_size(void);     /* g_cfg.width/height as the window size (the game's stays) */
+void sdl_monitor_size(int *w, int *h);  /* desktop resolution of the window's (or primary) monitor */
+void sdl_game_size(int *w, int *h);     /* the resolution the game draws at, for the current mode */
 void sdl_show_cursor(bool show);
 void sdl_quit_game(const char *why);  /* exits the process at once */
 

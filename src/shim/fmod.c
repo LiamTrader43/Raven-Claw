@@ -137,7 +137,13 @@ static SYSV FRES studio_create(H *sys, unsigned version) {
     return r;
 }
 static H g_studio_sys;  /* the game's Studio system, once initialised */
+FN(FMOD_System_SetOutput, FRES, (H, int))
 static SYSV FRES studio_initialize(H s, int maxch, unsigned sflags, unsigned flags, void *extra) {
+    /* FIRETEAM_NOSOUND=1: no audio device (unattended tests). */
+    H core = NULL;
+    if (GetEnvironmentVariableA("FIRETEAM_NOSOUND", NULL, 0) &&
+        p_FMOD_Studio_System_GetLowLevelSystem()(s, &core) == FMOD_OK && core)
+        LOGI("FMOD: no sound output (FIRETEAM_NOSOUND) = %d", p_FMOD_System_SetOutput()(core, 2 /* FMOD_OUTPUTTYPE_NOSOUND */));
     FRES r = p_FMOD_Studio_System_Initialize()(s, maxch, sflags, flags, extra);
     LOGI("FMOD::Studio::System::initialize(%d, %#x, %#x) = %d", maxch, sflags, flags, r);
     if (r == FMOD_OK) g_studio_sys = s;

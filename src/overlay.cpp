@@ -9,7 +9,7 @@
 // (input_set_suspended), so clicking in the overlay doesn't shoot.
 //
 // Tabs:
-//   Display   window/fullscreen (live), resolution (restart), vsync and fps cap (live)
+//   Display   window/fullscreen, window size / resolution, vsync and fps cap (all live)
 //   Controls  rebinding of the cabinet controls
 //   Operator  coin/service/test buttons and the game's operator adjustments,
 //             saved by the game itself into pmuser/adj
@@ -18,7 +18,7 @@
 // Settings that live in fireteam.ini are saved when the overlay closes.
 //
 // With pausemenu=1 (default) the game is paused while the overlay is open:
-// sdl.c holds the game thread and redraws the frame copied by overlay_freeze.
+// sdl.c holds the game thread and keeps showing the game's last frame.
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -30,6 +30,7 @@ extern "C" {
 #include "input.h"
 #include "overlay.h"
 #include "sdl.h"
+#include "vfb.h"
 }
 
 #include <windows.h>
@@ -49,23 +50,6 @@ static DWORD g_status_until;
 typedef void(APIENTRY *PFN_BindFramebuffer)(GLenum, GLuint);
 static PFN_BindFramebuffer p_glBindFramebuffer;
 
-// Framebuffer-object entry points for the paused game's frame.
-static struct {
-    void(APIENTRY *GenFramebuffers)(GLsizei, GLuint *);
-    void(APIENTRY *GenRenderbuffers)(GLsizei, GLuint *);
-    void(APIENTRY *BindRenderbuffer)(GLenum, GLuint);
-    void(APIENTRY *RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
-    void(APIENTRY *FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
-    void(APIENTRY *BlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
-    GLenum(APIENTRY *CheckFramebufferStatus)(GLenum);
-} fz;
-static bool g_fz_loaded, g_fz_broken;  // broken: the copy failed once, never pause
-static GLuint g_fz_fb, g_fz_rb;
-static int g_fz_w, g_fz_h;
-
-#define GL_READ_FRAMEBUFFER_ 0x8CA8
-#define GL_DRAW_FRAMEBUFFER_ 0x8CA9
-#define GL_RENDERBUFFER_ 0x8D41
 
 static void status(const char *fmt, ...) {
     va_list ap;
@@ -139,12 +123,6 @@ extern "C" void overlay_init(void) {
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplOpenGL3_Init("#version 130");
     p_glBindFramebuffer = (PFN_BindFramebuffer)wglGetProcAddress("glBindFramebuffer");
-#define FZ(f) *(PROC *)&fz.f = wglGetProcAddress("gl" #f)
-    FZ(GenFramebuffers); FZ(GenRenderbuffers); FZ(BindRenderbuffer); FZ(RenderbufferStorage);
-    FZ(FramebufferRenderbuffer); FZ(BlitFramebuffer); FZ(CheckFramebufferStatus);
-#undef FZ
-    g_fz_loaded = p_glBindFramebuffer && fz.GenFramebuffers && fz.GenRenderbuffers && fz.BindRenderbuffer &&
-                  fz.RenderbufferStorage && fz.FramebufferRenderbuffer && fz.BlitFramebuffer && fz.CheckFramebufferStatus;
 
     g_prev_proc = (WNDPROC)SetWindowLongPtrW(g_hwnd, GWLP_WNDPROC, (LONG_PTR)overlay_wndproc);
     g_hint_until = GetTickCount() + 12000;
@@ -176,26 +154,42 @@ static void tab_display(void) {
         sdl_apply_display();
         g_dirty = true;
     }
-    ImGui::TextDisabled("Fullscreen switches the monitor to the game's resolution; the borderless window doesn't.");
-
-    char cur[64];
-    snprintf(cur, sizeof cur, "%d x %d", g_cfg.width, g_cfg.height);
-    if (ImGui::BeginCombo("Resolution", cur)) {
-        for (const Res &r : k_res) {
-            char lbl[64];
-            snprintf(lbl, sizeof lbl, "%d x %d", r.w, r.h);
-            bool sel = r.w == g_cfg.width && r.h == g_cfg.height;
-            if (ImGui::Selectable(lbl, sel) && !sel) {
-                g_cfg.width = r.w;
-                g_cfg.height = r.h;
-                g_dirty = true;
-                status("Resolution changes apply after a restart");
+    int mw = 0, mh = 0;
+    sdl_monitor_size(&mw, &mh);
+    if (mode == 0) {
+        char cur[64];
+        snprintf(cur, sizeof cur, "%d x %d", g_cfg.width, g_cfg.height);
+        if (ImGui::BeginCombo("Window size", cur)) {
+            for (const Res &r : k_res) {
+                char lbl[64];
+                snprintf(lbl, sizeof lbl, "%d x %d", r.w, r.h);
+                bool sel = r.w == g_cfg.width && r.h == g_cfg.height;
+                if (ImGui::Selectable(lbl, sel) && !sel) {
+                    g_cfg.width = r.w;
+                    g_cfg.height = r.h;
+                    sdl_apply_size();
+                    g_dirty = true;
+                }
             }
+            ImGui::EndCombo();
         }
-        ImGui::EndCombo();
+    } else {
+        ImGui::TextDisabled(mode == 1 ? "Covers the monitor, at its resolution: %d x %d."
+                                      : "Exclusive fullscreen at the monitor's resolution: %d x %d.", mw, mh);
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("(restart)");
+    // The game's own resolution is fixed while it runs; the picture is scaled.
+    int gw = 0, gh = 0, nw = 0, nh = 0;
+    sdl_game_size(&nw, &nh);
+    if (!vfb_active())
+        ImGui::TextDisabled("This driver can't scale the game: changes apply after a restart.");
+    else {
+        vfb_size(&gw, &gh);
+        if (gw != nw || gh != nh)
+            ImGui::TextDisabled("The game draws at %d x %d, scaled to fit; from the next start at %d x %d.", gw, gh, nw, nh);
+        else
+            ImGui::TextDisabled("The game draws at %d x %d, scaled to fit%s.", gw, gh,
+                                mode == 0 ? " (the window can also be resized or maximised)" : "");
+    }
 
     ImGui::SeparatorText("Frame rate");
     const char *vs[] = {"Off", "On", "Game's choice (off)"};
@@ -494,86 +488,5 @@ extern "C" void overlay_frame(void) {
 
 // ---------------------------------------------------------------- pausing
 
-extern "C" bool overlay_wants_pause(void) { return g_ready && g_visible && g_cfg.pausemenu && !g_fz_broken; }
-
-// Framebuffer state touched by the copies below, saved and put back so the
-// game's own rendering isn't disturbed. Blits ignore everything else
-// except the scissor test, rasterizer discard and sRGB conversion.
-struct SavedFb {
-    GLint read_fb, draw_fb, read_buf, draw_buf, rb;
-    GLboolean scissor, discard, srgb;
-};
-static void fb_save(SavedFb &s) {
-    glGetIntegerv(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */, &s.read_fb);
-    glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &s.draw_fb);
-    glGetIntegerv(GL_READ_BUFFER, &s.read_buf);
-    glGetIntegerv(GL_DRAW_BUFFER, &s.draw_buf);
-    glGetIntegerv(0x8CA7 /* GL_RENDERBUFFER_BINDING */, &s.rb);
-    s.scissor = glIsEnabled(GL_SCISSOR_TEST);
-    s.discard = glIsEnabled(0x8C89 /* GL_RASTERIZER_DISCARD */);
-    s.srgb = glIsEnabled(0x8DB9 /* GL_FRAMEBUFFER_SRGB */);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(0x8C89);
-    glDisable(0x8DB9);
-}
-static void fb_restore(const SavedFb &s) {
-    if (s.scissor) glEnable(GL_SCISSOR_TEST);
-    if (s.discard) glEnable(0x8C89);
-    if (s.srgb) glEnable(0x8DB9);
-    fz.BindRenderbuffer(GL_RENDERBUFFER_, (GLuint)s.rb);
-    p_glBindFramebuffer(GL_READ_FRAMEBUFFER_, (GLuint)s.read_fb);
-    glReadBuffer((GLenum)s.read_buf);
-    p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER_, (GLuint)s.draw_fb);
-    glDrawBuffer((GLenum)s.draw_buf);
-}
-
-extern "C" bool overlay_freeze(int w, int h) {
-    if (!g_ready || !g_fz_loaded || w <= 0 || h <= 0) return false;
-    while (glGetError() != GL_NO_ERROR) {}
-    SavedFb saved;
-    fb_save(saved);
-    bool ok = true;
-    if (!g_fz_fb || w != g_fz_w || h != g_fz_h) {
-        if (!g_fz_fb) {
-            fz.GenFramebuffers(1, &g_fz_fb);
-            fz.GenRenderbuffers(1, &g_fz_rb);
-        }
-        fz.BindRenderbuffer(GL_RENDERBUFFER_, g_fz_rb);
-        fz.RenderbufferStorage(GL_RENDERBUFFER_, 0x8058 /* GL_RGBA8 */, w, h);
-        p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER_, g_fz_fb);
-        fz.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER_, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, GL_RENDERBUFFER_, g_fz_rb);
-        ok = fz.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER_) == 0x8CD5 /* GL_FRAMEBUFFER_COMPLETE */;
-        g_fz_w = ok ? w : 0;
-        g_fz_h = ok ? h : 0;
-        if (!ok) {
-            LOGW("overlay: no framebuffer for the game's frame, not pausing");
-            g_fz_broken = true;
-        }
-    }
-    if (ok) {
-        p_glBindFramebuffer(GL_READ_FRAMEBUFFER_, 0);
-        glReadBuffer(GL_BACK);
-        p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER_, g_fz_fb);
-        fz.BlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        GLenum err = glGetError();
-        if (err != GL_NO_ERROR) {
-            LOGW("overlay: could not copy the game's frame (GL error %#x), not pausing", err);
-            ok = false;
-            g_fz_broken = true;
-        }
-    }
-    fb_restore(saved);
-    return ok;
-}
-
-extern "C" void overlay_show_frozen(int w, int h) {
-    if (!g_fz_w || w <= 0 || h <= 0) return;
-    SavedFb saved;
-    fb_save(saved);
-    p_glBindFramebuffer(GL_READ_FRAMEBUFFER_, g_fz_fb);
-    p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER_, 0);
-    glDrawBuffer(GL_BACK);
-    bool same = w == g_fz_w && h == g_fz_h;
-    fz.BlitFramebuffer(0, 0, g_fz_w, g_fz_h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, same ? GL_NEAREST : GL_LINEAR);
-    fb_restore(saved);
-}
+// The paused game's last frame stays in the off-screen buffer (vfb.c).
+extern "C" bool overlay_wants_pause(void) { return g_ready && g_visible && g_cfg.pausemenu && vfb_active(); }
