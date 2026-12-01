@@ -21,7 +21,8 @@
  * Which slot means what comes from the game's input mappings (0x41baf0)
  * and switch-test names (0x16f7c20): board 0 slot 0 = TEST, 1 = SERVICE,
  * 2/3 = volume, 4 = coin, 8/9 = start P1/P2, 17-20 = gun X/Y P1/P2,
- * 21-23 / 25-27 = gun buttons P1 / P2; board 1 repeats this for P3/P4. */
+ * 21-23 / 25-27 = gun buttons P1 / P2 (trigger, grenade, reload, as
+ * played); board 1 repeats this for P3/P4. */
 #include "input.h"
 #include "game.h"
 #include "sdl.h"
@@ -61,8 +62,8 @@ static const uint8_t k_ctl_slot[C_COUNT][2] = {
     {0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5},
     {0, 8}, {0, 9}, {1, 8}, {1, 9},
     {0, 21}, {0, 25}, {1, 21}, {1, 25},
-    {0, 22}, {0, 26}, {1, 22}, {1, 26},
-    {0, 23}, {0, 27}, {1, 23}, {1, 27},
+    {0, 23}, {0, 27}, {1, 23}, {1, 27},  /* reload */
+    {0, 22}, {0, 26}, {1, 22}, {1, 26},  /* grenade */
 };
 /* Analog gun axes: {board, slot} for X and Y of players 1-4. */
 static const uint8_t k_gun_axis[4][2][2] = {
