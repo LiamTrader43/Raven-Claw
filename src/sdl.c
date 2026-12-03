@@ -134,11 +134,19 @@ static void place_window(void) {
 static HMODULE g_sdl;
 
 void sdl_bridge_load(void) {
-    wchar_t path[1100];
-    swprintf(path, ARRAY_LEN(path), L"%ls\\SDL2.dll", g_cfg.tplibs);
-    g_sdl = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    /* TeknoParrot's libs (also when tplibs names the TeknoParrot folder
+     * itself, before the game is set up), else next to fireteam.exe. */
+    wchar_t libs[1100], path[1200];
+    wcsncpy(libs, g_cfg.tplibs, ARRAY_LEN(libs) - 1);
+    libs[ARRAY_LEN(libs) - 1] = 0;
+    config_find_libs(libs, ARRAY_LEN(libs));
+    if (libs[0]) {
+        swprintf(path, ARRAY_LEN(path), L"%ls\\SDL2.dll", libs);
+        g_sdl = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    }
     if (!g_sdl) g_sdl = LoadLibraryW(L"SDL2.dll");
-    if (!g_sdl) fatal("SDL2.dll not found in %ls (error %lu)", g_cfg.tplibs, GetLastError());
+    if (!g_sdl)
+        fatal("SDL2.dll wasn't found next to fireteam.exe%ls%ls (error %lu)", libs[0] ? L" or in " : L"", libs, GetLastError());
 #define BIND(field, name)                                               \
     do {                                                                \
         *(FARPROC *)&S.field = GetProcAddress(g_sdl, name);             \
@@ -195,6 +203,7 @@ void sdl_bridge_load(void) {
 #undef BIND
     uint8_t v[3];
     S.GetVersion(v);
+    GetModuleFileNameW(g_sdl, path, ARRAY_LEN(path));  /* where it was actually loaded from */
     LOGI("SDL bridge: using SDL %d.%d.%d from %ls", v[0], v[1], v[2], path);
 
     /* Keep the window at the requested size in pixels on scaled displays,

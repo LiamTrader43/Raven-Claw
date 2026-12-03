@@ -70,6 +70,12 @@ extern config_t g_cfg;
 /* Write the current settings back to fireteam.ini, keeping comments and
  * unrelated lines. `bind_lines` replaces every bind_ line (may be NULL). */
 bool config_save(const char *bind_lines);
+/* Game setup (main.c). Without a usable game folder and TeknoParrot library
+ * folder, fireteam.exe opens the online player, whose menu can set them up. */
+const wchar_t *config_problem(void);              /* why the game can't start; L"" when it can */
+bool config_find_root(wchar_t *path, size_t n);   /* game folder, or a folder inside it: fixed up in place */
+bool config_find_libs(wchar_t *path, size_t n);   /* libs folder, or a TeknoParrot folder: fixed up in place */
+bool config_save_paths(const wchar_t *root, const wchar_t *tplibs);  /* root= and tplibs= in fireteam.ini */
 
 /* ---- pausing the game (sdl.c holds the game thread; these stop time) ---- */
 void lx_clock_pause(bool on);   /* freeze the clocks the game reads (shim/misc.c) */

@@ -14,6 +14,8 @@
 //   Operator  coin/service/test buttons and the game's operator adjustments,
 //             saved by the game itself into pmuser/adj
 //   System    pausing, integrity check skip, gun calibration
+//   Online    host or join a game (and, in the online player when the game
+//             isn't set up yet, choosing the game and TeknoParrot folders)
 // A Quit button (with a confirmation) at the bottom ends the game.
 // Settings that live in fireteam.ini are saved when the overlay closes.
 //
@@ -35,6 +37,7 @@ extern "C" {
 }
 
 #include <windows.h>
+#include <shobjidl.h>
 #include <GL/gl.h>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -421,7 +424,8 @@ static void join_from_game(void) {
     swprintf(cmd, ARRAYSIZE(cmd), L"\"%ls\" --join %hs", exe, g_join_code);
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    // No console: this game's console closes with it (the player logs to fireteam_online.log).
+    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         status("Could not start the online player (error %lu)", GetLastError());
         return;
     }
@@ -443,6 +447,148 @@ static void code_box(const char *code, float width = 22) {
         ImGui::SetClipboardText(code);
         status("Code copied");
     }
+}
+
+// ---- game setup, in the online player when the game can't start yet ----
+
+// A folder picker (the Windows one); `path` is where it opens and gets the choice.
+static bool pick_folder(const wchar_t *title, wchar_t *path, size_t n) {
+    HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool ok = false;
+    IFileOpenDialog *d = nullptr;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
+        DWORD o = 0;
+        d->GetOptions(&o);
+        d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        d->SetTitle(title);
+        IShellItem *start = nullptr;
+        if (path[0] && SUCCEEDED(SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&start)))) {
+            d->SetFolder(start);
+            start->Release();
+        }
+        IShellItem *res = nullptr;
+        if (SUCCEEDED(d->Show(g_hwnd)) && SUCCEEDED(d->GetResult(&res))) {
+            PWSTR p = nullptr;
+            if (SUCCEEDED(res->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
+                wcsncpy(path, p, n - 1);
+                path[n - 1] = 0;
+                CoTaskMemFree(p);
+                ok = true;
+            }
+            res->Release();
+        }
+        d->Release();
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return ok;
+}
+
+// One folder to choose: what was typed or picked, and whether it is usable
+// (checked again only when the text changes).
+struct setup_path {
+    char text[1100];
+    char checked[1100];
+    bool ok;
+    wchar_t found[1100];  // the usable folder (fixed up: e.g. ElfLdr2\x64\libs inside TeknoParrot's)
+};
+static setup_path g_set_root, g_set_libs;
+static bool g_setup_init;
+static char g_setup_msg[300];
+
+static void setup_check(setup_path &sp, bool (*find)(wchar_t *, size_t)) {
+    if (!strcmp(sp.text, sp.checked)) return;
+    snprintf(sp.checked, sizeof sp.checked, "%s", sp.text);
+    wchar_t *w = utf8_to_wide(sp.text);
+    wcsncpy(sp.found, w, ARRAYSIZE(sp.found) - 1);
+    sp.found[ARRAYSIZE(sp.found) - 1] = 0;
+    free(w);
+    sp.ok = find(sp.found, ARRAYSIZE(sp.found));
+}
+
+static void setup_row(const char *id, setup_path &sp, bool (*find)(wchar_t *, size_t), const wchar_t *title,
+                      const char *found_msg, const char *missing_msg) {
+    ImGui::PushID(id);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
+    ImGui::InputText("##path", sp.text, sizeof sp.text);
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...")) {
+        wchar_t *w = utf8_to_wide(sp.text);
+        wchar_t pick[1100];
+        wcsncpy(pick, w, ARRAYSIZE(pick) - 1);
+        pick[ARRAYSIZE(pick) - 1] = 0;
+        free(w);
+        if (pick_folder(title, pick, ARRAYSIZE(pick))) {
+            find(pick, ARRAYSIZE(pick));  // when usable, show the fixed-up folder
+            char *u = wide_to_utf8(pick);
+            snprintf(sp.text, sizeof sp.text, "%s", u);
+            free(u);
+        }
+    }
+    setup_check(sp, find);
+    if (!sp.text[0]) ImGui::TextDisabled("Not chosen yet.");
+    else if (sp.ok) ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1), "%s", found_msg);
+    else ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1), "%s", missing_msg);
+    ImGui::PopID();
+}
+
+static void setup_start_game(void) {
+    if (!config_save_paths(g_set_root.found, g_set_libs.found)) {
+        snprintf(g_setup_msg, sizeof g_setup_msg, "Could not write fireteam.ini next to fireteam.exe.");
+        return;
+    }
+    wchar_t exe[1100], cmd[1200];
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    swprintf(cmd, ARRAYSIZE(cmd), L"\"%ls\"", exe);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, nullptr, &si, &pi)) {
+        snprintf(g_setup_msg, sizeof g_setup_msg, "Saved, but the game could not be started (error %lu). Start fireteam.exe again.",
+                 GetLastError());
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    stream_client_leave();
+    sdl_quit_game("starting the game after setup");
+}
+
+static void setup_section(void) {
+    const wchar_t *problem = config_problem();
+    if (!problem[0]) return;
+    if (!g_setup_init) {
+        g_setup_init = true;
+        char *r = wide_to_utf8(g_cfg.root), *l = wide_to_utf8(g_cfg.tplibs);
+        snprintf(g_set_root.text, sizeof g_set_root.text, "%s", r);
+        snprintf(g_set_libs.text, sizeof g_set_libs.text, "%s", l);
+        free(r);
+        free(l);
+    }
+    ImGui::SeparatorText("Play the game on this PC");
+    ImGui::TextWrapped("To play the game yourself (and host online games), choose your copy of the game and TeknoParrot's "
+                       "library files. Joining a friend's game doesn't need them. See README.md, \"Installation\".");
+    char *p = wide_to_utf8(problem);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", p);
+    ImGui::PopStyleColor();
+    free(p);
+    ImGui::Spacing();
+    ImGui::TextUnformatted("Game folder (the one that contains pm\\g7\\halo\\game):");
+    setup_row("root", g_set_root, config_find_root, L"Choose the game folder", "Found the game.",
+              "The game isn't in this folder: choose the one that contains the pm folder.");
+    ImGui::TextUnformatted("TeknoParrot's library folder (your TeknoParrot folder, or ElfLdr2\\x64\\libs in it):");
+    setup_row("libs", g_set_libs, config_find_libs, L"Choose your TeknoParrot folder", "Found TeknoParrot's libraries.",
+              "No 64-bit libstdc++.so.6 and libgcc_s.so.1 here, or in ElfLdr2\\x64\\libs inside it.");
+    ImGui::Spacing();
+    bool ready = g_set_root.ok && g_set_libs.ok;
+    if (!ready) ImGui::BeginDisabled();
+    static bool test_saved;  // testing: FIRETEAM_SETUP_SAVE presses the button once it can be pressed
+    bool test = ready && !test_saved && GetEnvironmentVariableA("FIRETEAM_SETUP_SAVE", nullptr, 0);
+    if (ImGui::Button("Save and start the game") || test) {
+        test_saved = true;
+        setup_start_game();
+    }
+    if (!ready) ImGui::EndDisabled();
+    if (g_setup_msg[0]) ImGui::TextWrapped("%s", g_setup_msg);
 }
 
 static void tab_online_client(void) {
@@ -471,6 +617,7 @@ static void tab_online_client(void) {
         code_box(reply, 12);
     }
     if (st == CLIENT_CONNECTED) ImGui::TextDisabled("F1 or Esc closes this menu. Aim with the mouse or a controller.");
+    if (st != CLIENT_CONNECTED) setup_section();
 }
 
 static void tab_online(void) {
@@ -563,7 +710,7 @@ static void draw_settings(void) {
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(0.94f);
     bool open = true;
-    if (ImGui::Begin(stream_client_mode() ? "Raven Claw online  (F1)###settings" : "Fireteam settings  (F1)###settings", &open,
+    if (ImGui::Begin(stream_client_mode() ? "Raven Claw  (F1)###settings" : "Fireteam settings  (F1)###settings", &open,
                      ImGuiWindowFlags_NoCollapse)) {
         if (ImGui::BeginTabBar("tabs")) {
             ImGui::PushItemWidth(ImGui::GetFontSize() * 16);

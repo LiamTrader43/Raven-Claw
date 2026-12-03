@@ -37,10 +37,3 @@ target_link_libraries(fireteam PRIVATE ws2_32 iphlpapi opengl32 winmm synchroniz
 # High-entropy ASLR also keeps Windows from placing heaps and stacks in the
 # low 4 GiB bottom-up, which is where the game must be mapped.
 target_link_options(fireteam PRIVATE /DYNAMICBASE /HIGHENTROPYVA /LARGEADDRESSAWARE)
-
-# fireteam-online.exe: opens the online player (fireteam.exe --join)
-# without a console window, for players who only join games.
-add_executable(join_online WIN32 src/launcher/join_online.c)
-set_target_properties(join_online PROPERTIES OUTPUT_NAME "fireteam-online")
-target_compile_definitions(join_online PRIVATE WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(join_online PRIVATE user32)

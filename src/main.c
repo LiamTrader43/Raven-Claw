@@ -39,6 +39,79 @@ static bool root_ok(const wchar_t *root) {
     return file_exists(p);
 }
 
+/* A 64-bit Linux library (ELFCLASS64), so a 32-bit libs folder isn't taken. */
+static bool elf64(const wchar_t *path) {
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return false;
+    unsigned char h[5] = {0};
+    size_t n = fread(h, 1, 5, f);
+    fclose(f);
+    return n == 5 && h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && h[4] == 2;
+}
+
+/* TeknoParrot's ElfLdr2\x64\libs: libgcc_s.so.1 and libstdc++.so.6 (or a
+ * versioned libstdc++.so.6.x, as TeknoParrot ships it). */
+static bool libs_ok(const wchar_t *dir) {
+    wchar_t p[1200];
+    swprintf(p, ARRAY_LEN(p), L"%ls\\libgcc_s.so.1", dir);
+    if (!elf64(p)) return false;
+    swprintf(p, ARRAY_LEN(p), L"%ls\\libstdc++.so.6", dir);
+    if (file_exists(p)) return true;
+    swprintf(p, ARRAY_LEN(p), L"%ls\\libstdc++.so.6.*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(p, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FindClose(h);
+    return true;
+}
+
+static void trim(wchar_t *s);
+
+static void clean_path(wchar_t *path) {
+    trim(path);
+    size_t n = wcslen(path);
+    while (n > 3 && (path[n - 1] == L'\\' || path[n - 1] == L'/')) path[--n] = 0;
+}
+
+bool config_find_root(wchar_t *path, size_t n) {
+    clean_path(path);
+    if (!path[0]) return false;
+    wchar_t cand[1100];
+    wcsncpy(cand, path, ARRAY_LEN(cand) - 1);
+    cand[ARRAY_LEN(cand) - 1] = 0;
+    for (;;) {  /* the folder itself, or one it is inside (pm, g7, halo) */
+        if (root_ok(cand)) {
+            wcsncpy(path, cand, n - 1);
+            path[n - 1] = 0;
+            return true;
+        }
+        wchar_t *s = wcsrchr(cand, L'\\');
+        if (!s) return false;
+        *s = 0;
+    }
+}
+
+bool config_find_libs(wchar_t *path, size_t n) {
+    clean_path(path);
+    if (!path[0]) return false;
+    if (libs_ok(path)) return true;
+    /* a TeknoParrot folder, or its ElfLdr2 folder */
+    static const wchar_t *const sub[] = {L"ElfLdr2\\x64\\libs", L"x64\\libs"};
+    for (size_t i = 0; i < ARRAY_LEN(sub); i++) {
+        wchar_t cand[1200];
+        swprintf(cand, ARRAY_LEN(cand), L"%ls\\%ls", path, sub[i]);
+        if (libs_ok(cand)) {
+            wcsncpy(path, cand, n - 1);
+            path[n - 1] = 0;
+            return true;
+        }
+    }
+    return false;
+}
+
+static wchar_t g_problem[1200];  /* why the game can't start (empty when it can) */
+const wchar_t *config_problem(void) { return g_problem; }
+
 static void trim(wchar_t *s) {
     size_t n = wcslen(s);
     while (n && (s[n - 1] == L'\r' || s[n - 1] == L'\n' || s[n - 1] == L' ' || s[n - 1] == L'"')) s[--n] = 0;
@@ -167,6 +240,65 @@ bool config_save(const char *bind_lines) {
     return ok;
 }
 
+bool config_save_paths(const wchar_t *root, const wchar_t *tplibs) {
+    if (!g_cfg.ini_path[0]) return false;
+    char *r = wide_to_utf8(root), *t = wide_to_utf8(tplibs);
+    size_t cap = 1 << 16, len = 0;
+    char *out = malloc(cap);
+#define EMIT(...)                                                             \
+    do {                                                                      \
+        int n_ = snprintf(out + len, cap - len, __VA_ARGS__);                 \
+        if (n_ > 0) len = len + (size_t)n_ < cap ? len + (size_t)n_ : cap - 1; \
+    } while (0)
+    /* Replace the first root= and tplibs= lines (dropping repeats), keep the rest. */
+    bool have_root = false, have_libs = false;
+    FILE *f = _wfopen(g_cfg.ini_path, L"rb");
+    char *rest = malloc(cap);
+    size_t rlen = 0;
+    if (f) {
+        char line[2048];
+        bool first = true;
+        while (fgets(line, sizeof line, f)) {
+            char *p = line;
+            if (first && (uint8_t)p[0] == 0xEF && (uint8_t)p[1] == 0xBB && (uint8_t)p[2] == 0xBF) p += 3;
+            first = false;
+            size_t n = strlen(p);
+            while (n && (p[n - 1] == '\n' || p[n - 1] == '\r')) p[--n] = 0;
+            char buf[2200];
+            if (key_is(p, "root")) {
+                if (have_root) continue;
+                have_root = true;
+                snprintf(buf, sizeof buf, "root=%s", r);
+                p = buf;
+            } else if (key_is(p, "tplibs")) {
+                if (have_libs) continue;
+                have_libs = true;
+                snprintf(buf, sizeof buf, "tplibs=%s", t);
+                p = buf;
+            }
+            int k = snprintf(rest + rlen, cap - rlen, "%s\r\n", p);
+            if (k > 0) rlen = rlen + (size_t)k < cap ? rlen + (size_t)k : cap - 1;
+        }
+        fclose(f);
+    }
+    if (!have_root) EMIT("root=%s\r\n", r);
+    if (!have_libs) EMIT("tplibs=%s\r\n", t);
+    if (len + rlen < cap) { memcpy(out + len, rest, rlen); len += rlen; }
+#undef EMIT
+    free(rest);
+    free(r);
+    free(t);
+    wchar_t tmp[1200];
+    swprintf(tmp, ARRAY_LEN(tmp), L"%ls.tmp", g_cfg.ini_path);
+    f = _wfopen(tmp, L"wb");
+    bool ok = f && fwrite(out, 1, len, f) == len;
+    if (f) ok = fclose(f) == 0 && ok;
+    free(out);
+    if (ok) ok = MoveFileExW(tmp, g_cfg.ini_path, MOVEFILE_REPLACE_EXISTING) != 0;
+    LOGI("game setup saved to %ls%s", g_cfg.ini_path, ok ? "" : " (FAILED)");
+    return ok;
+}
+
 static void usage(void) {
     fprintf(stderr,
             "usage: fireteam.exe [--root <dump folder>] [--tplibs <ElfLdr2\\x64\\libs>] [--log <0-4>]\n"
@@ -223,9 +355,6 @@ static void parse_config(void) {
     }
     LocalFree(argv);
 
-    /* The online player needs no game, only SDL2.dll (tplibs, or next to the exe). */
-    if (g_join) return;
-
     /* Without --root, accept being run from inside the dump folder. */
     if (!g_cfg.root[0]) {
         wchar_t cwd[1024];
@@ -237,15 +366,23 @@ static void parse_config(void) {
             *s = 0;
         }
     }
-    trim(g_cfg.root);
-    size_t rl = wcslen(g_cfg.root);
-    while (rl && g_cfg.root[rl - 1] == L'\\') g_cfg.root[--rl] = 0;
-    if (!g_cfg.root[0] || !root_ok(g_cfg.root)) {
-        usage();
-        fatal("game not found: pass --root <folder containing pm\\g7\\halo\\game> (got '%ls')", g_cfg.root);
-    }
-    swprintf(g_cfg.halo, ARRAY_LEN(g_cfg.halo), L"%ls\\pm\\g7\\halo", g_cfg.root);
-    if (!g_cfg.tplibs[0]) fatal("set --tplibs to TeknoParrot's ElfLdr2\\x64\\libs folder (needed for libstdc++.so.6)");
+    /* What's missing for the game to start. Then fireteam.exe opens the online
+     * player instead, whose menu offers joining a game and setting these up. */
+    g_problem[0] = 0;
+    size_t pl = 0;
+    clean_path(g_cfg.root);
+    if (!g_cfg.root[0])
+        pl += swprintf(g_problem + pl, ARRAY_LEN(g_problem) - pl, L"The game folder isn't set yet. ");
+    else if (!root_ok(g_cfg.root))
+        pl += swprintf(g_problem + pl, ARRAY_LEN(g_problem) - pl,
+                       L"The game folder %ls doesn't contain pm\\g7\\halo\\game. ", g_cfg.root);
+    clean_path(g_cfg.tplibs);
+    if (!g_cfg.tplibs[0])
+        swprintf(g_problem + pl, ARRAY_LEN(g_problem) - pl, L"TeknoParrot's library folder isn't set yet.");
+    else if (!libs_ok(g_cfg.tplibs))
+        swprintf(g_problem + pl, ARRAY_LEN(g_problem) - pl,
+                 L"TeknoParrot's library folder %ls doesn't contain 64-bit libgcc_s.so.1 and libstdc++.so.6.", g_cfg.tplibs);
+    if (root_ok(g_cfg.root)) swprintf(g_cfg.halo, ARRAY_LEN(g_cfg.halo), L"%ls\\pm\\g7\\halo", g_cfg.root);
 }
 
 /* ---------------- crash reporting ---------------- */
@@ -326,8 +463,21 @@ static int run_launcher(void) {
     return (int)rc;
 }
 
-/* fireteam.exe --join [code]: the online player, without the game. */
+/* The online player, without the game: fireteam.exe --join [code], or
+ * fireteam.exe before the game is set up. */
 static int run_client(void) {
+    /* Double-clicked (this process owns its console): close the console
+     * window, which a player has no use for. Errors show in a message box
+     * (log.c), and everything is in fireteam_online.log. Started from a
+     * command prompt, the log stays there. */
+    DWORD procs[4];
+    if (GetConsoleProcessList(procs, ARRAY_LEN(procs)) == 1) {
+        FreeConsole();
+        /* The C runtime still holds the console's handles, whose numbers the
+         * log file could be given next: send its output nowhere instead. */
+        freopen("NUL", "w", stdout);
+        freopen("NUL", "w", stderr);
+    }
     wchar_t exe[1024], logpath[1100];
     GetModuleFileNameW(NULL, exe, ARRAY_LEN(exe));
     wchar_t *slash = wcsrchr(exe, L'\\');
@@ -335,7 +485,7 @@ static int run_client(void) {
     swprintf(logpath, ARRAY_LEN(logpath), L"%ls\\fireteam_online.log", exe);
     log_init(logpath);
     LOGI("Raven Claw online player");
-    if (!g_cfg.tplibs[0]) wcsncpy(g_cfg.tplibs, exe, ARRAY_LEN(g_cfg.tplibs) - 1);
+    if (g_problem[0]) LOGI("the game isn't set up: %ls", g_problem);
     timeBeginPeriod(1);
     sdl_bridge_load();
     return stream_client_main(g_join_code);
@@ -349,12 +499,14 @@ int main(void) {
         return run_client();
     }
     if (!GetEnvironmentVariableW(CHILD_ENV, NULL, 0)) {
-        /* Validate the configuration here so errors show before relaunching. */
+        /* Check the setup here: without the game, open the online player. */
         parse_config();
+        if (g_problem[0]) return run_client();
         return run_launcher();
     }
     SetEnvironmentVariableW(CHILD_ENV, NULL);
     parse_config();
+    if (g_problem[0]) fatal("%ls", g_problem);
 
     wchar_t logpath[1100];
     swprintf(logpath, ARRAY_LEN(logpath), L"%ls\\fireteam.log", g_cfg.halo);

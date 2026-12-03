@@ -72,8 +72,7 @@ not from inside the zip. The folder holds:
 
 | File | What it is |
 |---|---|
-| `fireteam.exe` | Raven Claw: runs the game |
-| `fireteam-online.exe` | opens the online player, to join a friend's game |
+| `fireteam.exe` | Raven Claw: runs the game, or joins a friend's game |
 | `SDL2.dll` | the SDL library (window, input and sound) |
 | `fireteam.example.ini` | a settings file to copy |
 | `QUICK START.txt`, `README.md` | instructions |
@@ -106,34 +105,40 @@ You don't need to add the game to TeknoParrot or start anything with it: Raven C
 these files. Leave the TeknoParrot folder where it is, since Raven Claw reads them every time it
 starts.
 
-### 4. Create `fireteam.ini`
-
-1. In the Raven Claw folder, make a copy of `fireteam.example.ini` and name it `fireteam.ini`. (If
-   Windows hides file extensions, make sure it doesn't end up as `fireteam.ini.ini`.)
-2. Open `fireteam.ini` in Notepad and replace the two example paths with your own: `root` is your
-   game folder (step 2) and `tplibs` is the `ElfLdr2\x64\libs` folder inside your TeknoParrot
-   folder (step 3). For example, with the game in `D:\Arcade\Halo Fireteam Raven` and TeknoParrot
-   in `C:\TeknoParrot`:
-
-   ```ini
-   root=D:\Arcade\Halo Fireteam Raven
-   tplibs=C:\TeknoParrot\ElfLdr2\x64\libs
-   ```
-
-   No quotes are needed, even when a path has spaces, brackets or parentheses. Save the file.
-
-### 5. Start the game
+### 4. Tell Raven Claw where both folders are
 
 1. Run `fireteam.exe`. The first time, Windows may say *Windows protected your PC*, because Raven
    Claw isn't code-signed: click **More info**, then **Run anyway**.
-2. A console window opens with the log, then the game's window. The game boots into attract mode
-   in about 10 to 15 seconds.
-3. Press **5** to insert a coin (or turn on free play in the F1 menu), then **Enter** to start, and
+2. The game isn't set up yet, so Raven Claw opens its menu on the **Online** tab instead. Under
+   **Play the game on this PC**:
+   - next to the game folder, click **Browse...** and choose your game folder (step 2);
+   - next to TeknoParrot's library folder, click **Browse...** and choose your TeknoParrot folder
+     (step 3). Raven Claw finds `ElfLdr2\x64\libs` inside it.
+3. When both lines say *Found*, click **Save and start the game**. The two folders are saved in
+   `fireteam.ini` next to `fireteam.exe`, and the game starts.
+
+You can also write `fireteam.ini` yourself: copy `fireteam.example.ini` to `fireteam.ini` (if
+Windows hides file extensions, make sure it doesn't end up as `fireteam.ini.ini`) and replace the
+two example paths in it with your own. `root` is your game folder and `tplibs` is the
+`ElfLdr2\x64\libs` folder inside your TeknoParrot folder, for example:
+
+```ini
+root=D:\Arcade\Halo Fireteam Raven
+tplibs=C:\TeknoParrot\ElfLdr2\x64\libs
+```
+
+No quotes are needed, even when a path has spaces, brackets or parentheses.
+
+### 5. Play
+
+1. From now on `fireteam.exe` starts the game: a console window opens with the log, then the
+   game's window. The game boots into attract mode in about 10 to 15 seconds.
+2. Press **5** to insert a coin (or turn on free play in the F1 menu), then **Enter** to start, and
    aim and shoot with the mouse. **F1** opens the settings menu.
 
 If Windows Firewall asks whether `fireteam.exe` may use the network, click **Allow**: online play
-needs it. If the game stops with an error instead of starting, the message names
-the file or folder it couldn't find; see [Troubleshooting](#troubleshooting).
+needs it. If you move the game or TeknoParrot later, `fireteam.exe` opens the setup again and says
+which folder it couldn't find.
 
 `root` can be left out when `fireteam.exe` is started with the game folder (or a folder inside it)
 as the working directory. The paths can also be given on the command line: `--root <folder>`,
@@ -141,10 +146,11 @@ as the working directory. The paths can also be given on the command line: `--ro
 
 ### Just joining a friend's game
 
-To play in someone else's online game you only need step 1: run `fireteam-online.exe`, paste the
-join code your friend sent and click **Join**. You don't need the game, TeknoParrot or a
-`fireteam.ini`. If Windows warns that the program isn't recognised, or the firewall asks about
-network access, answer as in step 5. See [Online play](#online-play).
+To play in someone else's online game you only need step 1. Run `fireteam.exe`: on a PC where the
+game isn't set up, it opens straight to **Join a game**. Paste the join code your friend sent and
+click **Join**. You don't need the game, TeknoParrot or a `fireteam.ini`. If Windows warns that the
+program isn't recognised, or the firewall asks about network access, answer as in steps 4 and 5.
+See [Online play](#online-play).
 
 ## Building from source
 
@@ -160,7 +166,7 @@ every replacement function must use the Linux (System V) calling convention,
 ```
 
 The script finds Visual Studio, loads its x64 build environment and builds with its CMake, Ninja
-and `clang-cl`. It builds `fireteam-online.exe` next to `fireteam.exe`. To play, follow
+and `clang-cl`. To play, follow
 [Installation](#installation) from step 2, using the build folder as the Raven Claw folder.
 
 ## Controls
@@ -237,11 +243,12 @@ other player, whose gun and buttons are sent back and play as player 2. The othe
 seconds a join code appears; click **Copy** and send it to your friend. When they join, the status
 says *Player 2 is connected*. **Stop hosting** (or quitting) ends the session.
 
-**To join**: run `fireteam.exe --join`, paste the code and click **Join** (or run `fireteam.exe
---join <code>` directly). `fireteam-online.exe`, built next to `fireteam.exe`, does the first
-without a console window; it is what players who only join need to run. If you already have the
-game running, the **Join** box on its Online tab does the same: it closes your game and opens the
-online player. Aim with the mouse or a controller's sticks; your usual controls (both player 1's
+**To join**: on a PC where the game isn't set up, run `fireteam.exe`: it opens the online player
+with **Join a game** ready. Paste the code and click **Join**. With the game set up, use the
+**Join** box on the game's Online tab instead: it closes your game and opens the online player.
+`fireteam.exe --join [code]` always opens the online player (joining at once when a code is
+given). The online player has no console window; it logs to `fireteam_online.log` next to
+`fireteam.exe`. Aim with the mouse or a controller's sticks; your usual controls (both player 1's
 and player 2's bindings) work. The online player window has the same Display and Controls settings
 as the game.
 
@@ -294,7 +301,9 @@ encoder), otherwise Windows' software encoder does.
 
 - **The loader writes `fireteam.log`** into the game's `pm\g7\halo` folder. The game writes its own
   log to `pm\g7\halo\pmuser\gamelog.txt`. Start with these when something goes wrong.
-- **"game not found"**: `root` must be the folder that contains `pm\g7\halo\game`.
+- **The menu opens with "Play the game on this PC" instead of the game**: Raven Claw couldn't find
+  the game or TeknoParrot's files; the line under the heading says which. `root` must be the folder
+  that contains `pm\g7\halo\game`, and `tplibs` TeknoParrot's `ElfLdr2\x64\libs` folder.
 - **"libstdc++.so.6 not found", "SDL2.dll not found" or "could not load ...fmod64.dll"**: `tplibs`
   must be TeknoParrot's `ElfLdr2\x64\libs` folder, with the files listed under
   [What you need](#what-you-need) (see [Installation](#3-get-teknoparrots-library-files)).
@@ -411,7 +420,6 @@ src/netplay.c     online play transport: UDP, UPnP port forwarding, STUN, join a
 src/stream_host.cpp    online play, host: frame capture, encoding, sending, player 2 input
 src/stream_client.cpp  online play, guest: the --join window, decoding, sound, input
 src/mfcodec.cpp   H.264 encoder and decoder (Media Foundation)
-src/launcher/join_online.c  fireteam-online.exe: runs fireteam.exe --join without a console
 src/det.c         deterministic test mode (research for lockstep play, see below)
 src/fmt.c         printf/scanf engines over a System V va_list
 src/vfs.c         generated /proc, /sys and /dev files
@@ -440,7 +448,8 @@ These are environment variables read by `fireteam.exe`:
   `FIRETEAM_LANONLY=1` uses neither the router nor STUN, `FIRETEAM_NOUPNP=1` leaves the router
   alone, `FIRETEAM_NOLAN=1` leaves the LAN address out of the code, and
   `FIRETEAM_HOST_REPLYFILE=<path>` takes a reply code from that file. The online player's
-  `FIRETEAM_REPLY_FILE=<path>` writes its reply code to a file.
+  `FIRETEAM_REPLY_FILE=<path>` writes its reply code to a file, and `FIRETEAM_SETUP_SAVE=1` presses
+  **Save and start the game** in the setup as soon as both folders are found.
 - `FIRETEAM_DET=<tag>` runs the game in a deterministic test mode: its clocks advance per frame,
   its random numbers and input are fixed, and every frame's picture is hashed into
   `pm\g7\halo\env\det_<tag>.txt`, so two runs can be compared frame by frame
