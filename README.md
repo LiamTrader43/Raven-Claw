@@ -109,8 +109,8 @@ starts.
 
 1. Run `fireteam.exe`. The first time, Windows may say *Windows protected your PC*, because Raven
    Claw isn't code-signed: click **More info**, then **Run anyway**.
-2. The game isn't set up yet, so Raven Claw opens its menu on the **Online** tab instead. Under
-   **Play the game on this PC**:
+2. The game isn't set up yet, so Raven Claw opens its menu (on the **Online** tab, for joining a
+   friend's game) instead. Open the **Paths** tab:
    - next to the game folder, click **Browse...** and choose your game folder (step 2);
    - next to TeknoParrot's library folder, click **Browse...** and choose your TeknoParrot folder
      (step 3). Raven Claw finds `ElfLdr2\x64\libs` inside it.
@@ -137,8 +137,9 @@ No quotes are needed, even when a path has spaces, brackets or parentheses.
    aim and shoot with the mouse. **F1** opens the settings menu.
 
 If Windows Firewall asks whether `fireteam.exe` may use the network, click **Allow**: online play
-needs it. If you move the game or TeknoParrot later, `fireteam.exe` opens the setup again and says
-which folder it couldn't find.
+needs it. To change the folders later, use the **Paths** tab in the F1 menu. If you move the game
+or TeknoParrot, `fireteam.exe` opens the menu again and the **Paths** tab says which folder it
+couldn't find.
 
 `root` can be left out when `fireteam.exe` is started with the game folder (or a folder inside it)
 as the working directory. The paths can also be given on the command line: `--root <folder>`,
@@ -211,6 +212,9 @@ menu is open: the picture, the game's clock and the sound stand still until it c
   soon as they change.
 - **System**: pausing while the menu is open, skipping the integrity check, automatic gun
   calibration.
+- **Online**: hosting a game for a friend, or joining one (see [Online play](#online-play)).
+- **Paths**: the game folder and TeknoParrot's library folder, each with a **Browse...** button.
+  **Save and restart the game** writes them to `fireteam.ini` and restarts the game.
 - **Quit game** (bottom right) asks for confirmation, then closes the game. Closing the window also
   quits.
 
@@ -301,8 +305,8 @@ encoder), otherwise Windows' software encoder does.
 
 - **The loader writes `fireteam.log`** into the game's `pm\g7\halo` folder. The game writes its own
   log to `pm\g7\halo\pmuser\gamelog.txt`. Start with these when something goes wrong.
-- **The menu opens with "Play the game on this PC" instead of the game**: Raven Claw couldn't find
-  the game or TeknoParrot's files; the line under the heading says which. `root` must be the folder
+- **The menu opens instead of the game**: Raven Claw couldn't find the game or TeknoParrot's
+  files; the **Paths** tab says which, and lets you choose them again. `root` must be the folder
   that contains `pm\g7\halo\game`, and `tplibs` TeknoParrot's `ElfLdr2\x64\libs` folder.
 - **"libstdc++.so.6 not found", "SDL2.dll not found" or "could not load ...fmod64.dll"**: `tplibs`
   must be TeknoParrot's `ElfLdr2\x64\libs` folder, with the files listed under

@@ -14,8 +14,10 @@
 //   Operator  coin/service/test buttons and the game's operator adjustments,
 //             saved by the game itself into pmuser/adj
 //   System    pausing, integrity check skip, gun calibration
-//   Online    host or join a game (and, in the online player when the game
-//             isn't set up yet, choosing the game and TeknoParrot folders)
+//   Online    host or join a game
+//   Paths     the game folder and TeknoParrot's library folder (root= and
+//             tplibs=); saving them (re)starts the game. Without them
+//             fireteam.exe opens the online player, which has this tab too.
 // A Quit button (with a confirmation) at the bottom ends the game.
 // Settings that live in fireteam.ini are saved when the overlay closes.
 //
@@ -48,7 +50,8 @@ static WNDPROC g_prev_proc;
 static DWORD g_hint_until;
 static int g_capture_ctl = -1, g_capture_slot;
 static char g_status[160];
-static int g_force_tab = -1;  // debugging: FIRETEAM_OVERLAY_TAB=<0-3> opens on that tab
+static int g_force_tab = -1;  // debugging: FIRETEAM_OVERLAY_TAB=<0-5> opens on that tab
+static int g_next_tab = -1;   // a tab to switch to on the next frame (from a button in another tab)
 static DWORD g_status_until;
 
 typedef void(APIENTRY *PFN_BindFramebuffer)(GLenum, GLuint);
@@ -532,6 +535,7 @@ static void setup_row(const char *id, setup_path &sp, bool (*find)(wchar_t *, si
 }
 
 static void setup_start_game(void) {
+    if (g_dirty) save_ini();
     if (!config_save_paths(g_set_root.found, g_set_libs.found)) {
         snprintf(g_setup_msg, sizeof g_setup_msg, "Could not write fireteam.ini next to fireteam.exe.");
         return;
@@ -548,13 +552,13 @@ static void setup_start_game(void) {
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    stream_client_leave();
-    sdl_quit_game("starting the game after setup");
+    if (stream_client_mode()) stream_client_leave();
+    sdl_quit_game("starting the game with new paths");
 }
 
-static void setup_section(void) {
+static void tab_paths(void) {
     const wchar_t *problem = config_problem();
-    if (!problem[0]) return;
+    bool game = !stream_client_mode();  // the game is running (so the paths work)
     if (!g_setup_init) {
         g_setup_init = true;
         char *r = wide_to_utf8(g_cfg.root), *l = wide_to_utf8(g_cfg.tplibs);
@@ -563,14 +567,21 @@ static void setup_section(void) {
         free(r);
         free(l);
     }
-    ImGui::SeparatorText("Play the game on this PC");
-    ImGui::TextWrapped("To play the game yourself (and host online games), choose your copy of the game and TeknoParrot's "
-                       "library files. Joining a friend's game doesn't need them. See README.md, \"Installation\".");
-    char *p = wide_to_utf8(problem);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", p);
-    ImGui::PopStyleColor();
-    free(p);
+    ImGui::SeparatorText("Game and TeknoParrot folders");
+    if (game)
+        ImGui::TextWrapped("Where Raven Claw finds your copy of the game and TeknoParrot's library files. Changing them "
+                           "restarts the game.");
+    else
+        ImGui::TextWrapped("To play the game yourself (and host online games), choose your copy of the game and "
+                           "TeknoParrot's library files. Joining a friend's game doesn't need them. See README.md, "
+                           "\"Installation\".");
+    if (problem[0]) {
+        char *p = wide_to_utf8(problem);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", p);
+        ImGui::PopStyleColor();
+        free(p);
+    }
     ImGui::Spacing();
     ImGui::TextUnformatted("Game folder (the one that contains pm\\g7\\halo\\game):");
     setup_row("root", g_set_root, config_find_root, L"Choose the game folder", "Found the game.",
@@ -579,16 +590,23 @@ static void setup_section(void) {
     setup_row("libs", g_set_libs, config_find_libs, L"Choose your TeknoParrot folder", "Found TeknoParrot's libraries.",
               "No 64-bit libstdc++.so.6 and libgcc_s.so.1 here, or in ElfLdr2\\x64\\libs inside it.");
     ImGui::Spacing();
-    bool ready = g_set_root.ok && g_set_libs.ok;
+    // In the game, only a change is worth a restart.
+    bool changed = !game || _wcsicmp(g_set_root.found, g_cfg.root) || _wcsicmp(g_set_libs.found, g_cfg.tplibs);
+    bool ready = g_set_root.ok && g_set_libs.ok && changed;
     if (!ready) ImGui::BeginDisabled();
     static bool test_saved;  // testing: FIRETEAM_SETUP_SAVE presses the button once it can be pressed
     bool test = ready && !test_saved && GetEnvironmentVariableA("FIRETEAM_SETUP_SAVE", nullptr, 0);
-    if (ImGui::Button("Save and start the game") || test) {
+    if (ImGui::Button(game ? "Save and restart the game" : "Save and start the game") || test) {
         test_saved = true;
         setup_start_game();
     }
     if (!ready) ImGui::EndDisabled();
     if (g_setup_msg[0]) ImGui::TextWrapped("%s", g_setup_msg);
+    char *ini = wide_to_utf8(g_cfg.ini_path);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Saved in %s", ini);
+    ImGui::PopStyleColor();
+    free(ini);
 }
 
 static void tab_online_client(void) {
@@ -617,7 +635,11 @@ static void tab_online_client(void) {
         code_box(reply, 12);
     }
     if (st == CLIENT_CONNECTED) ImGui::TextDisabled("F1 or Esc closes this menu. Aim with the mouse or a controller.");
-    if (st != CLIENT_CONNECTED) setup_section();
+    if (st != CLIENT_CONNECTED && config_problem()[0]) {
+        ImGui::SeparatorText("Play the game on this PC");
+        ImGui::TextWrapped("To play the game yourself, choose your game and TeknoParrot folders in the Paths tab.");
+        if (ImGui::Button("Open the Paths tab")) g_next_tab = 5;
+    }
 }
 
 static void tab_online(void) {
@@ -672,7 +694,7 @@ static void tab_online(void) {
 extern "C" void overlay_hide(void) { set_visible(false); }
 
 extern "C" void overlay_show_online(void) {
-    g_force_tab = 4;
+    if (!GetEnvironmentVariableA("FIRETEAM_OVERLAY_TAB", nullptr, 0)) g_force_tab = 4;  // (debugging: that tab wins)
     set_visible(true);
 }
 
@@ -712,6 +734,7 @@ static void draw_settings(void) {
     bool open = true;
     if (ImGui::Begin(stream_client_mode() ? "Raven Claw  (F1)###settings" : "Fireteam settings  (F1)###settings", &open,
                      ImGuiWindowFlags_NoCollapse)) {
+        if (g_next_tab >= 0) { g_force_tab = g_next_tab; g_next_tab = -1; }
         if (ImGui::BeginTabBar("tabs")) {
             ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
             if (ImGui::BeginTabItem("Display", nullptr, g_force_tab == 0 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_display(); ImGui::EndTabItem(); }
@@ -722,6 +745,7 @@ static void draw_settings(void) {
                 if (ImGui::BeginTabItem("System", nullptr, g_force_tab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_system(); ImGui::EndTabItem(); }
             }
             if (ImGui::BeginTabItem("Online", nullptr, g_force_tab == 4 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_online(); ImGui::EndTabItem(); }
+            if (ImGui::BeginTabItem("Paths", nullptr, g_force_tab == 5 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_paths(); ImGui::EndTabItem(); }
             ImGui::PopItemWidth();
             ImGui::EndTabBar();
             g_force_tab = -1;
