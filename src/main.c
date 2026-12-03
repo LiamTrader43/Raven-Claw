@@ -301,8 +301,8 @@ bool config_save_paths(const wchar_t *root, const wchar_t *tplibs) {
 
 static void usage(void) {
     fprintf(stderr,
-            "usage: fireteam.exe [--root <dump folder>] [--tplibs <ElfLdr2\\x64\\libs>] [--log <0-4>]\n"
-            "  --root    folder containing pm\\g7\\halo (the TeknoParrot dump)\n"
+            "usage: fireteam.exe [--root <game folder>] [--tplibs <ElfLdr2\\x64\\libs>] [--log <0-4>]\n"
+            "  --root    the game folder: the one containing pm\\g7\\halo (Halo: Fireteam Raven v3.11)\n"
             "  --tplibs  TeknoParrot's ElfLdr2\\x64\\libs (Linux libstdc++/libgcc_s, FMOD DLLs)\n"
             "  --log     0 errors .. 4 trace (default 2)\n"
             "Settings can also go in fireteam.ini next to the exe (root=, tplibs=, loglevel=).\n");

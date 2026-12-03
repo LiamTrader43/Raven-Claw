@@ -71,8 +71,8 @@ Known limitations:
 ## What you need
 
 - **Windows 10 or 11, 64-bit**, and a graphics card with OpenGL 3.3.
-- **The game**: your own copy of the TeknoParrot release of Halo: Fireteam Raven 3.11, the folder
-  that contains `pm\g7\halo\game`.
+- **The game**: your own copy of the arcade game's v3.11 files, in the folder layout TeknoParrot
+  uses: the folder that contains `pm\g7\halo\game`.
 - **TeknoParrot's library files**: the `ElfLdr2\x64\libs` folder of a TeknoParrot install
   (TeknoParrot is free; see [Installation](#3-get-teknoparrots-library-files)). The game was built
   against the Linux C++ runtime in that folder, and it also has the Windows FMOD sound libraries the
