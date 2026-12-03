@@ -26,7 +26,9 @@ int  input_capture_poll(void);
 /* While suspended (overlay open) the cabinet sees no PC input; pulses still work. */
 void input_set_suspended(bool on);
 void input_pulse(int c, int ms);
-bool input_pulse_active(void);           /* a pulse is still being held */
+void input_pulse_at(int c, int after_ms, int ms);  /* a press of ms, starting after_ms from now */
+bool input_pulse_active(void);           /* a pulse is still being held (or still to come) */
+void input_reset_to_title(void);         /* operator menu in and out: the game goes back to its title */
 
 /* ---- the streaming client (stream_client.cpp) ---- */
 void input_client_init(void);            /* bindings only (no game) */

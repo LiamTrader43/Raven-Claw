@@ -63,9 +63,13 @@ static struct {
     void(APIENTRY *InvalidateSubFramebuffer)(GLenum, GLsizei, const GLenum *, GLint, GLint, GLsizei, GLsizei);
 } G;
 
-static bool g_on;
+static bool g_on, g_srgb;
 static GLuint g_fb, g_color, g_depth;
 static int g_w, g_h;
+/* A still of the game's picture shown instead of it (vfb_freeze). */
+static GLuint g_still_fb, g_still_color;
+static DWORD g_still_until;
+static bool g_still;
 
 static void *proc(const char *name) {
     void *p = (void *)wglGetProcAddress(name);
@@ -122,6 +126,7 @@ void vfb_init(int w, int h) {
     glViewport(0, 0, w, h);
     g_w = w;
     g_h = h;
+    g_srgb = srgb;
     g_on = true;
     LOGI("display: the game draws at %dx%d%s, scaled to the window", w, h, srgb ? " (sRGB)" : "");
 }
@@ -149,6 +154,50 @@ void vfb_rect(int ww, int wh, int *x, int *y, int *w, int *h) {
     *y = (wh - *h) / 2;
 }
 
+bool vfb_frozen(void) {
+    if (g_still && (int)(GetTickCount() - g_still_until) >= 0) g_still = false;
+    return g_still;
+}
+
+/* The buffer to show (and stream): the still while frozen, else the game's. */
+static GLuint shown_fb(void) { return vfb_frozen() ? g_still_fb : g_fb; }
+
+void vfb_freeze(int ms) {
+    if (!g_on) return;
+    if (!g_still_fb) {
+        G.GenRenderbuffers(1, &g_still_color);
+        G.BindRenderbuffer(GL_RENDERBUFFER_, g_still_color);
+        G.RenderbufferStorage(GL_RENDERBUFFER_, g_srgb ? GL_SRGB8_ALPHA8_ : GL_RGBA8_, g_w, g_h);
+        G.BindRenderbuffer(GL_RENDERBUFFER_, 0);
+        G.GenFramebuffers(1, &g_still_fb);
+    }
+    GLint read_fb, draw_fb, read_buf, draw_buf;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_, &read_fb);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_, &draw_fb);
+    glGetIntegerv(GL_READ_BUFFER, &read_buf);
+    glGetIntegerv(GL_DRAW_BUFFER, &draw_buf);
+    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST), discard = glIsEnabled(GL_RASTERIZER_DISCARD_),
+              srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB_);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_RASTERIZER_DISCARD_);
+    glDisable(GL_FRAMEBUFFER_SRGB_);
+    G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, g_still_fb);
+    G.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_RENDERBUFFER_, g_still_color);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, g_fb);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_);
+    G.BlitFramebuffer(0, 0, g_w, g_h, 0, 0, g_w, g_h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    if (discard) glEnable(GL_RASTERIZER_DISCARD_);
+    if (srgb) glEnable(GL_FRAMEBUFFER_SRGB_);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, (GLuint)read_fb);
+    glReadBuffer((GLenum)read_buf);
+    G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, (GLuint)draw_fb);
+    glDrawBuffer((GLenum)draw_buf);
+    g_still_until = GetTickCount() + (DWORD)ms;
+    g_still = true;
+}
+
 void vfb_present(int ww, int wh) {
     if (!g_on || ww <= 0 || wh <= 0) return;
     GLint read_fb, draw_fb, read_buf, draw_buf, mask[4];
@@ -165,7 +214,7 @@ void vfb_present(int ww, int wh) {
     glDisable(GL_RASTERIZER_DISCARD_);
     glDisable(GL_FRAMEBUFFER_SRGB_);  /* copy the stored (encoded) values as they are */
 
-    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, g_fb);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, shown_fb());
     glReadBuffer(GL_COLOR_ATTACHMENT0_);
     G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, 0);
     glDrawBuffer(GL_BACK);
@@ -201,7 +250,7 @@ bool vfb_read(void *buf) {
     if (!bind_buffer) *(void **)&bind_buffer = proc("glBindBuffer");
     if (bind_buffer) bind_buffer(0x88EB /* GL_PIXEL_PACK_BUFFER */, 0);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, g_fb);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, shown_fb());
     glReadBuffer(GL_COLOR_ATTACHMENT0_);
     glReadPixels(0, 0, g_w, g_h, 0x80E1 /* GL_BGRA */, GL_UNSIGNED_BYTE, buf);
     G.BindFramebuffer(GL_READ_FRAMEBUFFER_, (GLuint)read_fb);
@@ -236,7 +285,7 @@ bool vfb_read_scaled(void *buf, int w, int h) {
         G.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_RENDERBUFFER_, rb);
         cw = w; ch = h;
     }
-    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, g_fb);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, shown_fb());
     glReadBuffer(GL_COLOR_ATTACHMENT0_);
     G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, fb);
     glDrawBuffer(GL_COLOR_ATTACHMENT0_);

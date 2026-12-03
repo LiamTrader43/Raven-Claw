@@ -16,6 +16,11 @@ void vfb_size(int *w, int *h);   /* the game's resolution */
 void vfb_rect(int ww, int wh, int *x, int *y, int *w, int *h);
 /* Scale the game's picture into the window's back buffer. */
 void vfb_present(int ww, int wh);
+/* Show (and stream) a still of the current picture for ms instead of the
+ * game's, which keeps drawing underneath (Reset to title hides the game's
+ * operator menu this way). */
+void vfb_freeze(int ms);
+bool vfb_frozen(void);
 /* Copy the game's picture (BGRA, bottom-up, vfb_size) into buf. */
 bool vfb_read(void *buf);
 /* The game's picture scaled to w x h, top row first (BGRA), for streaming. */

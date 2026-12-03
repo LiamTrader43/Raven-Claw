@@ -34,7 +34,7 @@ void sdl_monitor_size(int *w, int *h);  /* desktop resolution of the window's (o
 void sdl_game_size(int *w, int *h);     /* the resolution the game draws at, for the current mode */
 void sdl_show_cursor(bool show);
 void sdl_quit_game(const char *why);  /* exits the process at once */
-
+void sdl_reset_to_title(void);        /* back to the title screen, the game's operator menu hidden */
 /* The streaming client (no game): its own window, sound and frame loop. */
 bool sdl_client_open(void);
 bool sdl_client_pump(void);              /* false once the window is closed */

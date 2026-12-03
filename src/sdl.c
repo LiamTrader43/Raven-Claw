@@ -471,6 +471,15 @@ void sdl_quit_game(const char *why) {
     stream_host_stop();  /* online play: tell the guest, close the router port */
     TerminateProcess(GetCurrentProcess(), 0);
 }
+
+/* Reset to title: the game's operator menu in and out (input_reset_to_title),
+ * behind a still of the current picture for the ~6 s that takes, so neither
+ * this player nor an online one sees the menu. Game thread (GL calls). */
+void sdl_reset_to_title(void) {
+    vfb_freeze(6000);
+    input_reset_to_title();
+}
+
 int sdl_pad_button_from_name(const char *name) { return S.GameControllerGetButtonFromString(name); }
 
 int sdl_pad_axis(int pad, int axis) {
@@ -787,6 +796,15 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
             config_save(b);
             free(b);
         }
+    }
+    static int reset_at = -1;  /* FIRETEAM_TESTRESET=<seconds>: Reset to title then */
+    if (reset_at < 0) {
+        char buf[16];
+        reset_at = GetEnvironmentVariableA("FIRETEAM_TESTRESET", buf, sizeof buf) ? atoi(buf) : 0;
+    }
+    if (reset_at > 0 && now - first_tick > (DWORD)reset_at * 1000) {
+        reset_at = 0;
+        sdl_reset_to_title();
     }
     if (now - last_log >= 10000) {
         LOGD("frame %llu", (unsigned long long)frames);

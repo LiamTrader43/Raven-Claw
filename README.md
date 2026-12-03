@@ -267,6 +267,9 @@ menu is open: the picture, the game's clock and the sound stand still until it c
 - **Paths**: the game folder and TeknoParrot's library folder, each with a **Browse...** button
   (in borderless and fullscreen modes the game is a normal window while the folder picker is open).
   **Save and restart the game** writes them to `fireteam.ini` and restarts the game.
+- **Reset to title** (bottom right) ends the current game and goes back to the title screen, from
+  anywhere, mid-mission included, in about 6 seconds. The game keeps running, so an online player
+  stays connected.
 - **Quit game** (bottom right) asks for confirmation, then closes the game. Closing the window also
   quits.
 
@@ -473,7 +476,11 @@ otherwise Windows' software encoder does.
   messages. The game's `CLOCK_MONOTONIC` and `CLOCK_REALTIME` stop meanwhile and afterwards run
   behind by the time paused (`shim/misc.c`), so the game sees no jump; FMOD's mixer is suspended.
   The menu's Insert coin and Service credit buttons let the game run until the button press is
-  over.
+  over. **Reset to title** presses the cabinet's TEST button for a second (the game ignores shorter
+  presses), which opens the game's operator menu from anywhere, then SERVICE, the menu's Exit; the
+  game then starts over from its title sequence (`input_reset_to_title` in `input.c`). Meanwhile
+  the window and the online stream show a still of the picture from just before (`vfb_freeze`), so
+  nobody sees the operator menu.
 - **Online play.** Each frame the game draws is scaled to 1280x720 on the GPU, read back, converted
   to NV12 and encoded to H.264 by a Media Foundation encoder (`mfcodec.cpp`) set up for streaming:
   low-latency mode, constant bitrate, no B-frames, a keyframe every 2 s and whenever the guest
@@ -554,7 +561,8 @@ third_party/imgui Dear ImGui 1.93.1 (core, OpenGL3 and Win32 backends)
 - `FIRETEAM_ADJDUMP=1` logs every operator setting with its range 40 s in.
 - `FIRETEAM_ADJSET=<group>/<name>=<value>`, `FIRETEAM_SAVECFG=1`, `FIRETEAM_TESTFS=1` and
   `FIRETEAM_TESTSIZE=<w>x<h>` exercise the menu's write paths 30 s in (set an operator setting,
-  save `fireteam.ini`, switch to fullscreen and back, change the window size).
+  save `fireteam.ini`, switch to fullscreen and back, change the window size), and
+  `FIRETEAM_TESTRESET=<seconds>` presses **Reset to title** that many seconds in.
 
 </details>
 

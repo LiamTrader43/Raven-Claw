@@ -371,7 +371,7 @@ static void tab_operator(void) {
     ImGui::SameLine();
     if (ImGui::Button("Open operator menu")) {
         set_visible(false);
-        input_pulse(INPUT_TEST, 200);
+        input_pulse(INPUT_TEST, 1000);  // the game ignores a shorter press of TEST
     }
     ImGui::TextDisabled("The operator menu is the game's own (TEST button); it has diagnostics and factory setup.");
 
@@ -719,10 +719,37 @@ extern "C" void overlay_show_online(void) {
 // unsaved fireteam.ini settings are written first.
 static void draw_quit(void) {
     const char *label = stream_client_mode() ? "Quit" : "Quit game";
-    float w = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2;
+    const char *reset = "Reset to title";
+    ImGuiStyle &st = ImGui::GetStyle();
+    float w = ImGui::CalcTextSize(label).x + st.FramePadding.x * 2;
+    bool game = !stream_client_mode();  // (the online player has no game to reset)
+    if (game) w += ImGui::CalcTextSize(reset).x + st.FramePadding.x * 2 + st.ItemSpacing.x;
     ImGui::SameLine(ImGui::GetContentRegionMax().x - w);
+    if (game) {
+        if (ImGui::Button(reset)) ImGui::OpenPopup("Reset to title?");
+        ImGui::SameLine();
+    }
     if (ImGui::Button(label)) ImGui::OpenPopup("Quit?");
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    // Reset to title: through the game's own operator menu (sdl_reset_to_title), hidden behind a
+    // still picture, so the game keeps running and an online session stays connected
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Reset to title?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("End the current game and go back to the title screen?");
+        ImGui::TextDisabled("It takes about 6 seconds.");
+        if (stream_host_state(nullptr, 0, nullptr, 0) == HOST_CONNECTED)
+            ImGui::TextDisabled("Player 2 stays connected.");
+        ImGui::Spacing();
+        if (ImGui::Button("Reset", ImVec2(ImGui::GetFontSize() * 6, 0))) {
+            ImGui::CloseCurrentPopup();
+            set_visible(false);  // the game has to run for it
+            sdl_reset_to_title();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(ImGui::GetFontSize() * 6, 0))) ImGui::CloseCurrentPopup();
+        ImGui::SetItemDefaultFocus();
+        ImGui::EndPopup();
+    }
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("Quit Halo: Fireteam Raven?");
@@ -786,10 +813,23 @@ static void draw_hint(void) {
     ImGui::End();
 }
 
+// While Reset to title runs, the picture is a still (vfb_freeze): say why.
+static void draw_resetting(void) {
+    ImGuiIO &io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(0.85f);
+    ImGui::Begin("resetting", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::TextUnformatted("Returning to the title screen...");
+    ImGui::End();
+}
+
 extern "C" void overlay_frame(void) {
     if (!g_ready) return;
     bool hint = (int)(g_hint_until - GetTickCount()) > 0;
-    if (!g_visible && !hint) return;
+    bool resetting = !g_visible && vfb_frozen();
+    if (!g_visible && !hint && !resetting) return;
 
     ImGuiIO &io = ImGui::GetIO();
     io.MouseDrawCursor = g_visible && g_cfg.hidecursor;
@@ -797,6 +837,7 @@ extern "C" void overlay_frame(void) {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
     if (g_visible) draw_settings();
+    else if (resetting) draw_resetting();
     else draw_hint();
     ImGui::Render();
 

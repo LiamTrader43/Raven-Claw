@@ -216,7 +216,7 @@ static void pad_cursor(float ms, float *x, float *y) {
 
 /* ---- overlay support ---- */
 static bool g_suspended;
-static DWORD g_pulse_until[C_COUNT];
+static DWORD g_pulse_from[C_COUNT], g_pulse_until[C_COUNT];  /* a press held from .. until (ms ticks) */
 
 static const char *const k_ctl_labels[C_COUNT] = {
     "Test (operator menu)", "Service", "Volume up", "Volume down", "Coin 1", "Coin 2",
@@ -321,14 +321,30 @@ int input_capture_poll(void) {
 }
 
 void input_set_suspended(bool on) { g_suspended = on; }
-bool input_pulse_active(void) {
+bool input_pulse_active(void) {  /* (a press still to come counts) */
     DWORD now = GetTickCount();
     for (int c = 0; c < C_COUNT; c++)
         if ((int)(g_pulse_until[c] - now) > 0) return true;
     return false;
 }
-void input_pulse(int c, int ms) {
-    if (c >= 0 && c < C_COUNT) g_pulse_until[c] = GetTickCount() + (DWORD)ms;
+static bool pulse_down(int c, DWORD now) {
+    return (int)(now - g_pulse_from[c]) >= 0 && (int)(g_pulse_until[c] - now) > 0;
+}
+void input_pulse_at(int c, int after_ms, int ms) {
+    if (c < 0 || c >= C_COUNT) return;
+    g_pulse_from[c] = GetTickCount() + (DWORD)after_ms;
+    g_pulse_until[c] = g_pulse_from[c] + (DWORD)ms;
+}
+void input_pulse(int c, int ms) { input_pulse_at(c, 0, ms); }
+
+/* Back to the title screen without restarting: the game's own operator menu
+ * does it. TEST (held a second: the game ignores shorter presses) opens the
+ * menu from anywhere, and SERVICE, its Exit button, leaves it; the game then
+ * starts over from its title sequence. Online players stay connected. */
+void input_reset_to_title(void) {
+    LOGI("input: reset to title (operator menu in and out)");
+    input_pulse_at(C_TEST, 0, 1000);
+    input_pulse_at(C_SERVICE, 4000, 1000);
 }
 
 /* ---- emulated RIO2 ---- */
@@ -414,7 +430,7 @@ static SYSV int rio2_update(int ms) {
 
     bool changed = false;
     for (int c = 0; c < C_COUNT; c++) {
-        bool down = g_script_held[c] || (!g_det && (int)(g_pulse_until[c] - now) > 0);
+        bool down = g_script_held[c] || (!g_det && pulse_down(c, now));
         for (int i = 0; i < MAX_BIND && !down && !g_suspended && !g_det; i++) down = source_down(g_bind[c][i], keys, nkeys, mouse);
         if (!down && remote) down = remote_down(c, rb);
         uint32_t *slot = slot_of(k_ctl_slot[c][0], k_ctl_slot[c][1]);
