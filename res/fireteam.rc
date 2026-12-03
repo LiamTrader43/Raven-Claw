@@ -1,0 +1,4 @@
+// fireteam.exe's icon, shown by Explorer and the taskbar. SDL gives its windows
+// the exe's first icon, so the game window and the online player use it too.
+// fireteam.ico is drawn by tools\make_icon.ps1.
+1 ICON "fireteam.ico"

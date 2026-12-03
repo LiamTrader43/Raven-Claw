@@ -433,6 +433,8 @@ src/shim/*.c      libc, libm, pthread, sockets, dl, locale, GL, udev and FMOD re
 tools/elfinfo.py  dumps imports, relocations and init arrays of a section-less ELF
 tools/xref.py     call and string cross-references for `game` (needs capstone)
 tools/gen_glsigs.py  regenerates src/gl_sigs.inc from glext.h
+tools/make_icon.ps1  draws res/fireteam.ico, the icon (claw slashes through a ring; -NoRing without it)
+res/fireteam.rc   embeds the icon in fireteam.exe (SDL gives it to the window too)
 third_party/imgui Dear ImGui 1.93.1 (core, OpenGL3 and Win32 backends)
 ```
 

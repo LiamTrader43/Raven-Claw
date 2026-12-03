@@ -20,7 +20,9 @@ set(IMGUI_SOURCES
   ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp ${IMGUI_DIR}/backends/imgui_impl_win32.cpp)
 
 file(GLOB FIRETEAM_SOURCES CONFIGURE_DEPENDS src/*.c src/*.cpp src/shim/*.c)
-add_executable(fireteam ${FIRETEAM_SOURCES} ${IMGUI_SOURCES})
+# res/fireteam.rc: the icon (res/fireteam.ico, drawn by tools/make_icon.ps1).
+add_executable(fireteam ${FIRETEAM_SOURCES} ${IMGUI_SOURCES} res/fireteam.rc)
+set_source_files_properties(res/fireteam.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/res/fireteam.ico)
 target_include_directories(fireteam PRIVATE src ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_compile_definitions(fireteam PRIVATE
   WIN32_LEAN_AND_MEAN NOMINMAX _WINSOCK_DEPRECATED_NO_WARNINGS _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE UNICODE _UNICODE)
