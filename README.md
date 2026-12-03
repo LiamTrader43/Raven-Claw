@@ -48,19 +48,110 @@ Known limitations:
 ## What you need
 
 - **Windows 10 or 11, 64-bit**, and a graphics card with OpenGL 3.3.
-- **The game**: the TeknoParrot release of Halo: Fireteam Raven 3.11, the folder that contains
-  `pm\g7\halo\game`.
-- **TeknoParrot's `ElfLdr2\x64\libs` folder**, from a TeknoParrot install. The game was built
-  against this Linux C++ runtime, and the folder also has the Windows SDL and FMOD libraries it
-  needs. Raven Claw uses these files from it:
-  `libstdc++.so.6`, `libgcc_s.so.1`, `liblapack.so.3`, `libblas.so.3`, `libgfortran.so.4`,
-  `libquadmath.so.0`, `SDL2.dll`, `fmod64.dll` and `fmodstudio64.dll`.
-- **To build**: Visual Studio 2022 or newer with the **C++ Clang Compiler for Windows** component
-  (in the Visual Studio Installer, under *Desktop development with C++*). MSVC's own compiler can't
-  be used: every replacement function must use the Linux (System V) calling convention,
-  `__attribute__((sysv_abi))`, which only Clang supports on Windows.
+- **The game**: your own copy of the TeknoParrot release of Halo: Fireteam Raven 3.11, the folder
+  that contains `pm\g7\halo\game`.
+- **TeknoParrot's library files**: the `ElfLdr2\x64\libs` folder of a TeknoParrot install
+  (TeknoParrot is free; see [Installation](#installation)). The game was built against the Linux C++
+  runtime in that folder, and it also has the Windows FMOD sound libraries the game needs. Raven
+  Claw uses these files from it: `libstdc++.so.6` (TeknoParrot's copy is named
+  `libstdc++.so.6.0.25`; either name works), `libgcc_s.so.1`, `liblapack.so.3`, `libblas.so.3`,
+  `libgfortran.so.4`, `libquadmath.so.0`, `fmod64.dll` and `fmodstudio64.dll`, and `SDL2.dll` if
+  there's none next to `fireteam.exe`.
+- **Only joining a friend's online game?** Then you need none of the above: see
+  [Just joining a friend's game](#just-joining-a-friends-game).
 
-## Build
+## Installation
+
+These steps are for the release zip, `RavenClaw-win64.zip`. If you built Raven Claw yourself, use
+your build folder (`build\RelWithDebInfo`) in place of the Raven Claw folder.
+
+### 1. Unpack Raven Claw
+
+Extract the zip to a folder of its own, for example `C:\Games\RavenClaw`, and run it from there,
+not from inside the zip. The folder holds:
+
+| File | What it is |
+|---|---|
+| `fireteam.exe` | Raven Claw: runs the game |
+| `fireteam-online.exe` | opens the online player, to join a friend's game |
+| `SDL2.dll` | the SDL library (window, input and sound) |
+| `fireteam.example.ini` | a settings file to copy |
+| `QUICK START.txt`, `README.md` | instructions |
+
+### 2. Find your game folder
+
+The game folder is the one that contains the `pm` folder, with the game's Linux program at
+`pm\g7\halo\game` inside it. Its name depends on where your copy came from and doesn't matter, and
+it can be on any drive. Note where it is: its path goes in the settings file. To copy the path, open
+the folder in File Explorer and click the address bar.
+
+Raven Claw writes its log (`fireteam.log`) into the game's `pm\g7\halo` folder, and the game keeps
+its own settings in `pm\g7\halo\env`, so the folder must not be read-only.
+
+### 3. Get TeknoParrot's library files
+
+Raven Claw doesn't run the game through TeknoParrot, but it needs the library files that come with
+it (see [What you need](#what-you-need)).
+
+1. Open TeknoParrot's download page, <https://teknoparrot.com/en/Home/Download>, and download the
+   **TeknoParrot Installer** (the stable release). It is a zip.
+2. Extract it to the folder TeknoParrot should live in, for example `C:\TeknoParrot`, and run the
+   installer in it. It downloads TeknoParrot and its components into that folder.
+3. When it has finished, open that folder and check that `ElfLdr2\x64\libs` exists and contains
+   `libstdc++.so.6.0.25`, `libgcc_s.so.1`, `liblapack.so.3`, `fmod64.dll` and `fmodstudio64.dll`.
+   If `ElfLdr2` isn't there, start `TeknoParrotUi.exe` in that folder and let it install its
+   updates.
+
+You don't need to add the game to TeknoParrot or start anything with it: Raven Claw only reads
+these files. Leave the TeknoParrot folder where it is, since Raven Claw reads them every time it
+starts.
+
+### 4. Create `fireteam.ini`
+
+1. In the Raven Claw folder, make a copy of `fireteam.example.ini` and name it `fireteam.ini`. (If
+   Windows hides file extensions, make sure it doesn't end up as `fireteam.ini.ini`.)
+2. Open `fireteam.ini` in Notepad and replace the two example paths with your own: `root` is your
+   game folder (step 2) and `tplibs` is the `ElfLdr2\x64\libs` folder inside your TeknoParrot
+   folder (step 3). For example, with the game in `D:\Arcade\Halo Fireteam Raven` and TeknoParrot
+   in `C:\TeknoParrot`:
+
+   ```ini
+   root=D:\Arcade\Halo Fireteam Raven
+   tplibs=C:\TeknoParrot\ElfLdr2\x64\libs
+   ```
+
+   No quotes are needed, even when a path has spaces, brackets or parentheses. Save the file.
+
+### 5. Start the game
+
+1. Run `fireteam.exe`. The first time, Windows may say *Windows protected your PC*, because Raven
+   Claw isn't code-signed: click **More info**, then **Run anyway**.
+2. A console window opens with the log, then the game's window. The game boots into attract mode
+   in about 10 to 15 seconds.
+3. Press **5** to insert a coin (or turn on free play in the F1 menu), then **Enter** to start, and
+   aim and shoot with the mouse. **F1** opens the settings menu.
+
+If Windows Firewall asks whether `fireteam.exe` may use the network, click **Allow**: online play
+needs it. If the game stops with an error instead of starting, the message names
+the file or folder it couldn't find; see [Troubleshooting](#troubleshooting).
+
+`root` can be left out when `fireteam.exe` is started with the game folder (or a folder inside it)
+as the working directory. The paths can also be given on the command line: `--root <folder>`,
+`--tplibs <folder>`, `--log <0-4>`.
+
+### Just joining a friend's game
+
+To play in someone else's online game you only need step 1: run `fireteam-online.exe`, paste the
+join code your friend sent and click **Join**. You don't need the game, TeknoParrot or a
+`fireteam.ini`. If Windows warns that the program isn't recognised, or the firewall asks about
+network access, answer as in step 5. See [Online play](#online-play).
+
+## Building from source
+
+You need Visual Studio 2022 or newer with the **C++ Clang Compiler for Windows** component (in the
+Visual Studio Installer, under *Desktop development with C++*). MSVC's own compiler can't be used:
+every replacement function must use the Linux (System V) calling convention,
+`__attribute__((sysv_abi))`, which only Clang supports on Windows.
 
 ```powershell
 .\build.ps1            # RelWithDebInfo build: build\RelWithDebInfo\fireteam.exe
@@ -69,25 +160,8 @@ Known limitations:
 ```
 
 The script finds Visual Studio, loads its x64 build environment and builds with its CMake, Ninja
-and `clang-cl`.
-
-## Set up and play
-
-1. Copy `fireteam.example.ini` to `fireteam.ini` next to `fireteam.exe`.
-2. Set the two paths in it:
-
-   ```ini
-   root=C:\path\to\Halo Fireteam Raven (3.11)(2018)[Raw Thrills][TP]
-   tplibs=C:\path\to\TPBootstrapper\ElfLdr2\x64\libs
-   ```
-
-3. Run `fireteam.exe`. The game boots into attract mode in about 10 to 15 seconds.
-4. Press **5** to insert a coin (or turn on free play in the F1 menu), then **Enter** to start, and
-   aim and shoot with the mouse.
-
-`root` can be left out when `fireteam.exe` is started with the game folder (or a folder inside
-it) as the working directory. The paths can
-also be given on the command line: `--root <folder>`, `--tplibs <folder>`, `--log <0-4>`.
+and `clang-cl`. It builds `fireteam-online.exe` next to `fireteam.exe`. To play, follow
+[Installation](#installation) from step 2, using the build folder as the Raven Claw folder.
 
 ## Controls
 
@@ -221,8 +295,9 @@ encoder), otherwise Windows' software encoder does.
 - **The loader writes `fireteam.log`** into the game's `pm\g7\halo` folder. The game writes its own
   log to `pm\g7\halo\pmuser\gamelog.txt`. Start with these when something goes wrong.
 - **"game not found"**: `root` must be the folder that contains `pm\g7\halo\game`.
-- **"SDL2.dll not found" or "could not load ...fmod64.dll"**: `tplibs` must be TeknoParrot's
-  `ElfLdr2\x64\libs` folder, with the files listed under [What you need](#what-you-need).
+- **"libstdc++.so.6 not found", "SDL2.dll not found" or "could not load ...fmod64.dll"**: `tplibs`
+  must be TeknoParrot's `ElfLdr2\x64\libs` folder, with the files listed under
+  [What you need](#what-you-need) (see [Installation](#3-get-teknoparrots-library-files)).
 - **"unimplemented import called: <name>"**: the game called a Linux function this port doesn't
   provide yet. Please open an issue with the name and what you were doing. At log level 3 or higher
   every import that has no implementation is listed at startup.
