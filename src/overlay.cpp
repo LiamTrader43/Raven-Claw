@@ -608,11 +608,20 @@ static void tab_paths(void) {
     }
     if (!ready) ImGui::EndDisabled();
     if (g_setup_msg[0]) ImGui::TextWrapped("%s", g_setup_msg);
-    char *ini = wide_to_utf8(g_cfg.ini_path);
+    // where: "fireteam.ini next to fireteam.exe" when it is, else the file's full path
+    wchar_t exe[1100], next_to[1200];
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    if (wchar_t *slash = wcsrchr(exe, L'\\')) *slash = 0;
+    swprintf(next_to, ARRAYSIZE(next_to), L"%ls\\fireteam.ini", exe);
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("Saved in %s", ini);
+    if (!_wcsicmp(next_to, g_cfg.ini_path)) {
+        ImGui::TextWrapped("Saved in fireteam.ini next to fireteam.exe.");
+    } else {
+        char *ini = wide_to_utf8(g_cfg.ini_path);
+        ImGui::TextWrapped("Saved in %s", ini);
+        free(ini);
+    }
     ImGui::PopStyleColor();
-    free(ini);
 }
 
 static void tab_online_client(void) {

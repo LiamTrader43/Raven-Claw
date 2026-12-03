@@ -1,6 +1,24 @@
-# Raven Claw
+<p align="center">
+  <img src="docs/images/banner.png" alt="Raven Claw: a native Windows port of the arcade game Halo: Fireteam Raven (v3.11)">
+</p>
 
-A native Windows port of the Linux arcade build of **Halo: Fireteam Raven** (Raw Thrills, v3.11).
+<p align="center">
+  <img alt="Windows 10 and 11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-1e2634?style=flat-square">
+  <img alt="Written in C and C++ with clang-cl" src="https://img.shields.io/badge/C%20%2F%20C%2B%2B-clang--cl-1e2634?style=flat-square">
+  <img alt="Online co-op" src="https://img.shields.io/badge/online-co--op-e4342a?style=flat-square">
+</p>
+
+<p align="center">
+  <a href="#installation">Installation</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="#the-f1-menu">F1 menu</a> ·
+  <a href="#online-play">Online play</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#how-it-works">How it works</a>
+</p>
+
+Raven Claw runs the Linux arcade build of **Halo: Fireteam Raven** (Raw Thrills, v3.11) natively on
+Windows.
 
 There is no source code to recompile. The arcade cabinet runs a 64-bit Linux program, and x86-64
 code runs unchanged on a Windows PC; what differs is the operating system around it. Raven Claw is
@@ -9,25 +27,28 @@ supplies every Linux library call the game makes (libc, threads, sockets, files,
 FMOD, ...) as a function built on Win32. Nothing is emulated or translated at the instruction level.
 
 On top of running the game, it adds what a PC needs: mouse and controller input in place of the
-cabinet's guns, a resizable window or fullscreen at any resolution, and an in-game settings menu.
+cabinet's guns, a resizable window or fullscreen at any resolution, an in-game settings menu, and
+online play with a friend.
 
-> **No game files are included.** This repository contains only the loader. You need your own copy
-> of the game. Halo is a trademark of Microsoft. This project is not affiliated with or endorsed by
-> Microsoft, 343 Industries, Raw Thrills, Play Mechanix or the TeknoParrot project.
+> [!IMPORTANT]
+> **No game files are included.** This repository contains only the loader; you need your own copy
+> of the game. Halo is a trademark of Microsoft. This is an unofficial fan project, not affiliated
+> with or endorsed by Microsoft, 343 Industries, Raw Thrills, Play Mechanix or the TeknoParrot
+> project.
 
 ## Features
 
-- Runs the arcade game natively on Windows 10/11 (x64), with no virtual machine or Linux layer.
+- **Runs natively** on Windows 10/11 (x64), with no virtual machine or Linux layer.
 - **Mouse** aims and fires player 1's gun; a **game controller** drives player 2's.
 - **Window, borderless window or fullscreen**, switchable while the game runs. The window can be
   resized or maximised at any time and the picture is scaled to fit, keeping its 16:9 shape.
 - **Settings menu (F1)**, drawn over the game, which pauses while it is open: display, control
-  rebinding, every one of the arcade operator's settings (free play, prices, volumes, ...), and a
-  quit button.
-- Skips the cabinet-only boot steps a PC can't pass (gun calibration, filesystem integrity test).
-- Keeps the mouse inside the game while it has focus.
-- **Online play**: host a game and send a friend a code; they join as player 2 with the game
+  rebinding, every one of the arcade operator's settings (free play, prices, volumes, ...), online
+  play and the game's folders.
+- **Online co-op**: host a game and send a friend a code; they join as player 2 with the game
   streamed to them, and don't need the game files.
+- Skips the cabinet-only boot steps a PC can't pass (gun calibration, filesystem integrity test),
+  and keeps the mouse inside the game while it has focus.
 
 ## Status
 
@@ -38,12 +59,14 @@ Known limitations:
 
 - Only the two-player mounted-gun cabinet is emulated (cabinet type 4, TeknoParrot's default
   setup). Players 3 and 4 and the IR-tracked gun cabinets are not.
-- The attract screen shows "Factory Setup Has Not Been Completed" and "QR scanner not detected".
-  These are notices for the cabinet operator and don't stop the game; factory setup can be done in
-  the operator menu (F2, or **Open operator menu** in the F1 menu). The QR scanners and online
-  features have no PC equivalent.
 - The game is made for 16:9 screens and won't start at an ultrawide resolution, so on a 21:9
   monitor it draws at 16:9 with black bars at the sides.
+
+> [!NOTE]
+> The attract screen shows *Factory Setup Has Not Been Completed* and *QR scanner not detected*.
+> These are notices for the cabinet operator and don't stop the game. Factory setup can be done in
+> the operator menu (F2, or **Open operator menu** in the F1 menu); the QR scanners and the
+> cabinet's online features have no PC equivalent.
 
 ## What you need
 
@@ -51,14 +74,16 @@ Known limitations:
 - **The game**: your own copy of the TeknoParrot release of Halo: Fireteam Raven 3.11, the folder
   that contains `pm\g7\halo\game`.
 - **TeknoParrot's library files**: the `ElfLdr2\x64\libs` folder of a TeknoParrot install
-  (TeknoParrot is free; see [Installation](#installation)). The game was built against the Linux C++
-  runtime in that folder, and it also has the Windows FMOD sound libraries the game needs. Raven
-  Claw uses these files from it: `libstdc++.so.6` (TeknoParrot's copy is named
+  (TeknoParrot is free; see [Installation](#3-get-teknoparrots-library-files)). The game was built
+  against the Linux C++ runtime in that folder, and it also has the Windows FMOD sound libraries the
+  game needs. Raven Claw uses these files from it: `libstdc++.so.6` (TeknoParrot's copy is named
   `libstdc++.so.6.0.25`; either name works), `libgcc_s.so.1`, `liblapack.so.3`, `libblas.so.3`,
   `libgfortran.so.4`, `libquadmath.so.0`, `fmod64.dll` and `fmodstudio64.dll`, and `SDL2.dll` if
   there's none next to `fireteam.exe`.
-- **Only joining a friend's online game?** Then you need none of the above: see
-  [Just joining a friend's game](#just-joining-a-friends-game).
+
+> [!TIP]
+> **Only joining a friend's online game?** You need none of the above, just the release zip: see
+> [Just joining a friend's game](#just-joining-a-friends-game).
 
 ## Installation
 
@@ -81,8 +106,7 @@ not from inside the zip. The folder holds:
 
 The game folder is the one that contains the `pm` folder, with the game's Linux program at
 `pm\g7\halo\game` inside it. Its name depends on where your copy came from and doesn't matter, and
-it can be on any drive. Note where it is: its path goes in the settings file. To copy the path, open
-the folder in File Explorer and click the address bar.
+it can be on any drive.
 
 Raven Claw writes its log (`fireteam.log`) into the game's `pm\g7\halo` folder, and the game keeps
 its own settings in `pm\g7\halo\env`, so the folder must not be read-only.
@@ -107,8 +131,7 @@ starts.
 
 ### 4. Tell Raven Claw where both folders are
 
-1. Run `fireteam.exe`. The first time, Windows may say *Windows protected your PC*, because Raven
-   Claw isn't code-signed: click **More info**, then **Run anyway**.
+1. Run `fireteam.exe`.
 2. The game isn't set up yet, so Raven Claw opens its menu (on the **Online** tab, for joining a
    friend's game) instead. Open the **Paths** tab:
    - next to the game folder, click **Browse...** and choose your game folder (step 2);
@@ -116,6 +139,18 @@ starts.
      (step 3). Raven Claw finds `ElfLdr2\x64\libs` inside it.
 3. When both lines say *Found*, click **Save and start the game**. The two folders are saved in
    `fireteam.ini` next to `fireteam.exe`, and the game starts.
+
+<p align="center">
+  <img src="docs/images/menu_paths.png" width="640" alt="The Paths tab before the game is set up: a Browse button for the game folder and one for TeknoParrot's folder, and Save and start the game">
+</p>
+
+> [!NOTE]
+> Raven Claw isn't code-signed, so the first time you run it Windows may say *Windows protected
+> your PC*. Click **More info**, then **Run anyway**.
+
+> [!TIP]
+> A folder inside the game folder (such as `pm`) works too, and so does the TeknoParrot folder
+> itself: Raven Claw finds the right folder from there.
 
 You can also write `fireteam.ini` yourself: copy `fireteam.example.ini` to `fireteam.ini` (if
 Windows hides file extensions, make sure it doesn't end up as `fireteam.ini.ini`) and replace the
@@ -136,10 +171,13 @@ No quotes are needed, even when a path has spaces, brackets or parentheses.
 2. Press **5** to insert a coin (or turn on free play in the F1 menu), then **Enter** to start, and
    aim and shoot with the mouse. **F1** opens the settings menu.
 
-If Windows Firewall asks whether `fireteam.exe` may use the network, click **Allow**: online play
-needs it. To change the folders later, use the **Paths** tab in the F1 menu. If you move the game
-or TeknoParrot, `fireteam.exe` opens the menu again and the **Paths** tab says which folder it
-couldn't find.
+To change the folders later, use the **Paths** tab in the F1 menu. If you move the game or
+TeknoParrot, `fireteam.exe` opens the menu again and the **Paths** tab says which folder it couldn't
+find.
+
+> [!NOTE]
+> If Windows Firewall asks whether `fireteam.exe` may use the network, click **Allow**: online
+> play needs it.
 
 `root` can be left out when `fireteam.exe` is started with the game folder (or a folder inside it)
 as the working directory. The paths can also be given on the command line: `--root <folder>`,
@@ -147,11 +185,11 @@ as the working directory. The paths can also be given on the command line: `--ro
 
 ### Just joining a friend's game
 
-To play in someone else's online game you only need step 1. Run `fireteam.exe`: on a PC where the
-game isn't set up, it opens straight to **Join a game**. Paste the join code your friend sent and
-click **Join**. You don't need the game, TeknoParrot or a `fireteam.ini`. If Windows warns that the
-program isn't recognised, or the firewall asks about network access, answer as in steps 4 and 5.
-See [Online play](#online-play).
+To play in someone else's online game you only need [step 1](#1-unpack-raven-claw). Run
+`fireteam.exe`: on a PC where the game isn't set up, it opens straight to **Join a game**. Paste the
+join code your friend sent and click **Join**. You don't need the game, TeknoParrot or a
+`fireteam.ini`. If Windows warns that the program isn't recognised, or the firewall asks about
+network access, answer as in steps 4 and 5. See [Online play](#online-play).
 
 ## Building from source
 
@@ -167,8 +205,8 @@ every replacement function must use the Linux (System V) calling convention,
 ```
 
 The script finds Visual Studio, loads its x64 build environment and builds with its CMake, Ninja
-and `clang-cl`. To play, follow
-[Installation](#installation) from step 2, using the build folder as the Raven Claw folder.
+and `clang-cl`. To play, follow [Installation](#installation) from step 2, using the build folder as
+the Raven Claw folder.
 
 ## Controls
 
@@ -199,6 +237,19 @@ bind_reload1=mouse3, R
 
 Press **F1** in the game to open the settings menu; F1 or Esc closes it. The game pauses while the
 menu is open: the picture, the game's clock and the sound stand still until it closes.
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/images/menu_display.png" alt="The Display tab: window, borderless window or fullscreen, window size, vsync, frame-rate cap and mouse options"></td>
+    <td width="33%"><img src="docs/images/menu_controls.png" alt="The Controls tab: each cabinet control with its key, mouse and controller bindings"></td>
+    <td width="33%"><img src="docs/images/menu_operator.png" alt="The Operator tab: insert coin, service credit, the operator menu, free play, prices and volumes"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Display</b></td>
+    <td align="center"><b>Controls</b></td>
+    <td align="center"><b>Operator</b></td>
+  </tr>
+</table>
 
 - **Display**: window, borderless window or fullscreen; the window's size; vsync and a frame-rate
   cap; hiding the Windows cursor; keeping the mouse inside the game. All of these apply
@@ -242,7 +293,11 @@ menu is open, so the window can be moved or resized, and when you switch to anot
 
 One player hosts: the game runs on their PC as usual, and the picture and sound are streamed to the
 other player, whose gun and buttons are sent back and play as player 2. The other player only needs
-`fireteam.exe` (and SDL2.dll), not the game.
+`fireteam.exe` and `SDL2.dll` from the release zip, not the game.
+
+<p align="center">
+  <img src="docs/images/menu_online.png" width="640" alt="The Online tab while hosting: the join code with a Copy button, a box for the friend's reply code, and joining a friend's game instead">
+</p>
 
 **To host**: open the F1 menu, go to **Online** and click **Host an online game**. After a few
 seconds a join code appears; click **Copy** and send it to your friend. When they join, the status
@@ -256,6 +311,15 @@ given). The online player has no console window; it logs to `fireteam_online.log
 `fireteam.exe`. Aim with the mouse or a controller's sticks; your usual controls (both player 1's
 and player 2's bindings) work. The online player window has the same Display and Controls settings
 as the game.
+
+> [!CAUTION]
+> A join code contains the host's internet address (encoded), and a reply code the guest's. Send
+> them only to people you trust. Each time you host you get a new code, and an old one can't be
+> used to join a later session.
+
+> [!TIP]
+> **Friend can't connect?** If nothing happens after a few seconds, their window shows a short
+> **reply code**. They send it to you; paste it into **Friend's reply code** and click **Connect**.
 
 How players reach each other, without a server:
 
@@ -274,11 +338,14 @@ How players reach each other, without a server:
   to their PC in the router.
 - Players on the same network connect through the LAN address in the code.
 
-The code also carries a secret, so only people you gave it to can join. The stream is 1280x720 at
-60 frames per second and about 10 Mbit/s; the host needs that much upload bandwidth. The guest sees
-the game slightly later than the host (encoding, the network and decoding), so aiming leads a little.
-The host's graphics card encodes the video when it can (NVIDIA, AMD and Intel all provide an
-encoder), otherwise Windows' software encoder does.
+The code also carries a secret, so only people you gave it to can join. The guest sees the game
+slightly later than the host (encoding, the network and decoding), so aiming leads a little. The
+host's graphics card encodes the video when it can (NVIDIA, AMD and Intel all provide an encoder),
+otherwise Windows' software encoder does.
+
+> [!NOTE]
+> The stream is 1280x720 at 60 frames per second and about 10 Mbit/s, so the host needs that much
+> upload bandwidth. A wired connection on the host helps most.
 
 ## Settings reference (`fireteam.ini`)
 
@@ -323,12 +390,17 @@ encoder), otherwise Windows' software encoder does.
   host's packets get through after a reply code, and *gave up* when it stops trying. Hosting and
   joining from the same network over the internet address doesn't work on most routers; use the
   join code as is (it carries the LAN address too).
-- **"no usable H.264 video encoder" / "no H.264 video decoder"** in online play: Windows "N"
-  editions ship without Media Foundation; install Microsoft's Media Feature Pack.
 - **A crash** writes the faulting address, the registers and the likely call stack to
   `fireteam.log`.
 
+> [!WARNING]
+> **"no usable H.264 video encoder" / "no H.264 video decoder"** in online play: Windows "N"
+> editions ship without Media Foundation. Install Microsoft's Media Feature Pack.
+
 ## How it works
+
+<details>
+<summary><b>How the Linux game runs on Windows</b> (loading, calling conventions, SDL, OpenGL, cabinet I/O, FMOD, ...)</summary>
 
 - **Fixed address.** `game` is a non-PIE executable linked at `0x400000`. Windows maps its own data
   there while a process starts up, so `fireteam.exe` relaunches itself suspended, reserves
@@ -375,6 +447,15 @@ encoder), otherwise Windows' software encoder does.
 - **FMOD.** Each FMOD C++ method the game imports is forwarded to the equivalent function of
   FMOD's C API in TeknoParrot's Windows DLLs (`shim/fmod.c`). Sound and bank paths are translated,
   and the game's callbacks get Microsoft-convention trampolines.
+- **Paths.** `/pm/...` maps to `<root>\pm\...`, and `/tmp` and `/home` map to `pm\g7\halo\env\...`.
+  `/proc/cpuinfo`, `/proc/meminfo`, `/dev/urandom` and a few `/sys` files are generated
+  (`src/vfs.c`).
+
+</details>
+
+<details>
+<summary><b>What Raven Claw adds</b> (resizing, the settings menu, pausing, online play)</summary>
+
 - **Resizing.** The game sizes its render targets once, from the window it creates, so it draws
   into an off-screen framebuffer of that size instead of the window (`vfb.c`), and the buffer-swap
   hook scales it into the window with a blit. Every GL call that names the window's framebuffer is
@@ -403,13 +484,13 @@ encoder), otherwise Windows' software encoder does.
   second and are fed to the emulated I/O board as player 2 (`stream_host.cpp`, `input.c`). The
   guest (`stream_client.cpp`) is the same program without the game: an SDL window, Media
   Foundation's H.264 decoder, SDL audio with a small jitter buffer, and the F1 menu.
-- **Paths.** `/pm/...` maps to `<root>\pm\...`, and `/tmp` and `/home` map to `pm\g7\halo\env\...`.
-  `/proc/cpuinfo`, `/proc/meminfo`, `/dev/urandom` and a few `/sys` files are generated
-  (`src/vfs.c`).
+
+</details>
 
 ## Development
 
-### Source layout
+<details>
+<summary><b>Source layout</b></summary>
 
 ```
 src/main.c        launcher, configuration, startup sequence, crash reporter
@@ -430,17 +511,20 @@ src/fmt.c         printf/scanf engines over a System V va_list
 src/vfs.c         generated /proc, /sys and /dev files
 src/gl_sigs.inc   argument classes of every OpenGL function (generated)
 src/shim/*.c      libc, libm, pthread, sockets, dl, locale, GL, udev and FMOD replacements
+res/fireteam.rc   embeds the icon in fireteam.exe (SDL gives it to the window too)
 tools/elfinfo.py  dumps imports, relocations and init arrays of a section-less ELF
 tools/xref.py     call and string cross-references for `game` (needs capstone)
 tools/gen_glsigs.py  regenerates src/gl_sigs.inc from glext.h
 tools/make_icon.ps1  draws res/fireteam.ico, the icon (claw slashes through a ring; -NoRing without it)
-res/fireteam.rc   embeds the icon in fireteam.exe (SDL gives it to the window too)
+tools/make_banner.ps1  draws docs/images/banner.png (-Social <png>: GitHub's 1280x640 social preview)
+docs/images/      the banner and the screenshots in this README
 third_party/imgui Dear ImGui 1.93.1 (core, OpenGL3 and Win32 backends)
 ```
 
-### Debugging aids
+</details>
 
-These are environment variables read by `fireteam.exe`:
+<details>
+<summary><b>Debugging aids</b> (environment variables read by <code>fireteam.exe</code>)</summary>
 
 - `FIRETEAM_SHOT=<seconds>` saves the back buffer to `pm\g7\halo\env\shot.bmp` at that interval
   (`FIRETEAM_SHOT_SEQ=1` numbers the files instead).
@@ -455,9 +539,9 @@ These are environment variables read by `fireteam.exe`:
   `FIRETEAM_LANONLY=1` uses neither the router nor STUN, `FIRETEAM_NOUPNP=1` leaves the router
   alone, `FIRETEAM_NOLAN=1` leaves the LAN address out of the code, and
   `FIRETEAM_HOST_REPLYFILE=<path>` takes a reply code from that file. The online player's
-  `FIRETEAM_REPLY_FILE=<path>` writes its reply code to a file, and `FIRETEAM_SETUP_SAVE=1` presses
-  **Save and start the game** in the Paths tab as soon as both folders are found, and
-  `FIRETEAM_TEST_BROWSE=1` presses its first **Browse...** button once.
+  `FIRETEAM_REPLY_FILE=<path>` writes its reply code to a file.
+- Paths tab: `FIRETEAM_SETUP_SAVE=1` presses **Save and start the game** as soon as both folders
+  are found, and `FIRETEAM_TEST_BROWSE=1` presses its first **Browse...** button once.
 - `FIRETEAM_DET=<tag>` runs the game in a deterministic test mode: its clocks advance per frame,
   its random numbers and input are fixed, and every frame's picture is hashed into
   `pm\g7\halo\env\det_<tag>.txt`, so two runs can be compared frame by frame
@@ -465,16 +549,21 @@ These are environment variables read by `fireteam.exe`:
   could each run the game in lockstep; so far they can't: video playback and per-frame time
   budgets make even two runs on one PC drift apart.
 - `FIRETEAM_INPUTPROBE=1` logs each input ID the game polls and dumps its input mapping table.
-- `FIRETEAM_OVERLAY_TAB=<0-3>` opens the F1 menu at startup on that tab.
+- `FIRETEAM_OVERLAY_TAB=<0-5>` opens the F1 menu at startup on that tab (0 Display, 1 Controls,
+  2 Operator, 3 System, 4 Online, 5 Paths).
 - `FIRETEAM_ADJDUMP=1` logs every operator setting with its range 40 s in.
 - `FIRETEAM_ADJSET=<group>/<name>=<value>`, `FIRETEAM_SAVECFG=1`, `FIRETEAM_TESTFS=1` and
   `FIRETEAM_TESTSIZE=<w>x<h>` exercise the menu's write paths 30 s in (set an operator setting,
   save `fireteam.ini`, switch to fullscreen and back, change the window size).
+
+</details>
 
 ## Third-party code
 
 - [Dear ImGui](https://github.com/ocornut/imgui) 1.93.1, MIT license, in `third_party/imgui`
   (see its `LICENSE.txt`).
 - `src/gl_sigs.inc` is generated from the Khronos Group's `glext.h` (MIT license).
-- At run time the game uses TeknoParrot's copies of SDL2, FMOD and the Linux C++ runtime; none of
+- The release zip includes `SDL2.dll`, the [Simple DirectMedia Layer](https://libsdl.org) 2.32.0
+  library (zlib license).
+- At run time the game also uses TeknoParrot's copies of FMOD and the Linux C++ runtime; none of
   them are included here.
