@@ -24,6 +24,10 @@ const char *sdl_pad_button_string(int b);
 void *sdl_window(void);
 void *sdl_hwnd(void);          /* HWND of the game window */
 void sdl_apply_display(void);  /* g_cfg.windowed: window or exclusive fullscreen */
+/* Around a Windows dialog: a normal window meanwhile (borderless and
+ * fullscreen windows can stay over the dialog), then the chosen mode again. */
+void sdl_dialog_begin(void);
+void sdl_dialog_end(void);
 void sdl_apply_vsync(void);    /* g_cfg.vsync */
 void sdl_apply_size(void);     /* g_cfg.width/height as the window size (the game's stays) */
 void sdl_monitor_size(int *w, int *h);  /* desktop resolution of the window's (or primary) monitor */

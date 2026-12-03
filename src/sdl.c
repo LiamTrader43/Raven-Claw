@@ -423,6 +423,32 @@ void sdl_apply_display(void) {
     }
 }
 
+/* A Windows dialog (the Paths tab's folder picker) doesn't show over a window
+ * that covers the monitor: graphics drivers can keep a borderless or
+ * fullscreen OpenGL window's picture on top. So the window is a normal one
+ * while the dialog is open, then goes back to the chosen mode. */
+static bool g_dialog_windowed, g_dialog_borderless, g_in_dialog;
+
+void sdl_dialog_begin(void) {
+    if (!g_window || g_in_dialog) return;
+    g_in_dialog = true;
+    g_dialog_windowed = g_cfg.windowed;
+    g_dialog_borderless = g_cfg.borderless;
+    if (g_cfg.windowed && !g_cfg.borderless) return;
+    g_cfg.windowed = true;
+    g_cfg.borderless = false;
+    sdl_apply_display();
+}
+
+void sdl_dialog_end(void) {
+    if (!g_in_dialog) return;
+    g_in_dialog = false;
+    if (g_cfg.windowed == g_dialog_windowed && g_cfg.borderless == g_dialog_borderless) return;
+    g_cfg.windowed = g_dialog_windowed;
+    g_cfg.borderless = g_dialog_borderless;
+    sdl_apply_display();
+}
+
 /* The window size setting (g_cfg.width x height), applied in window mode;
  * borderless and fullscreen use the monitor's resolution. The game keeps
  * drawing at the size it started with, scaled to fit. */

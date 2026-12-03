@@ -470,7 +470,10 @@ static bool pick_folder(const wchar_t *title, wchar_t *path, size_t n) {
             start->Release();
         }
         IShellItem *res = nullptr;
-        if (SUCCEEDED(d->Show(g_hwnd)) && SUCCEEDED(d->GetResult(&res))) {
+        sdl_dialog_begin();  // borderless and fullscreen: a normal window while the dialog is open
+        HRESULT shown = d->Show(g_hwnd);
+        sdl_dialog_end();
+        if (SUCCEEDED(shown) && SUCCEEDED(d->GetResult(&res))) {
             PWSTR p = nullptr;
             if (SUCCEEDED(res->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
                 wcsncpy(path, p, n - 1);
@@ -514,7 +517,10 @@ static void setup_row(const char *id, setup_path &sp, bool (*find)(wchar_t *, si
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
     ImGui::InputText("##path", sp.text, sizeof sp.text);
     ImGui::SameLine();
-    if (ImGui::Button("Browse...")) {
+    static bool test_browsed;  // testing: FIRETEAM_TEST_BROWSE presses the first Browse button once
+    bool test = !test_browsed && GetEnvironmentVariableA("FIRETEAM_TEST_BROWSE", nullptr, 0);
+    if (ImGui::Button("Browse...") || test) {
+        test_browsed = true;
         wchar_t *w = utf8_to_wide(sp.text);
         wchar_t pick[1100];
         wcsncpy(pick, w, ARRAYSIZE(pick) - 1);

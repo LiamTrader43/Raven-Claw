@@ -213,7 +213,8 @@ menu is open: the picture, the game's clock and the sound stand still until it c
 - **System**: pausing while the menu is open, skipping the integrity check, automatic gun
   calibration.
 - **Online**: hosting a game for a friend, or joining one (see [Online play](#online-play)).
-- **Paths**: the game folder and TeknoParrot's library folder, each with a **Browse...** button.
+- **Paths**: the game folder and TeknoParrot's library folder, each with a **Browse...** button
+  (in borderless and fullscreen modes the game is a normal window while the folder picker is open).
   **Save and restart the game** writes them to `fireteam.ini` and restarts the game.
 - **Quit game** (bottom right) asks for confirmation, then closes the game. Closing the window also
   quits.
@@ -453,7 +454,8 @@ These are environment variables read by `fireteam.exe`:
   alone, `FIRETEAM_NOLAN=1` leaves the LAN address out of the code, and
   `FIRETEAM_HOST_REPLYFILE=<path>` takes a reply code from that file. The online player's
   `FIRETEAM_REPLY_FILE=<path>` writes its reply code to a file, and `FIRETEAM_SETUP_SAVE=1` presses
-  **Save and start the game** in the setup as soon as both folders are found.
+  **Save and start the game** in the Paths tab as soon as both folders are found, and
+  `FIRETEAM_TEST_BROWSE=1` presses its first **Browse...** button once.
 - `FIRETEAM_DET=<tag>` runs the game in a deterministic test mode: its clocks advance per frame,
   its random numbers and input are fixed, and every frame's picture is hashed into
   `pm\g7\halo\env\det_<tag>.txt`, so two runs can be compared frame by frame
