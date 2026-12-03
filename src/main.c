@@ -19,11 +19,15 @@
 #include "game.h"
 #include "sdl.h"
 #include "input.h"
+#include "det.h"
+#include "stream.h"
 #include <shellapi.h>
 #include <mmsystem.h>
 #include <intrin.h>
 
 config_t g_cfg;
+static bool g_join;           /* --join: run as the online player (stream_client.cpp) */
+static char g_join_code[64];
 void elf_register_shims(void);
 
 /* ---------------- configuration ---------------- */
@@ -172,6 +176,15 @@ static void usage(void) {
             "Settings can also go in fireteam.ini next to the exe (root=, tplibs=, loglevel=).\n");
 }
 
+/* Just enough of the command line to tell the online player from the game. */
+static void parse_config_args_only(void) {
+    int argc;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; i < argc; i++)
+        if (!wcscmp(argv[i], L"--join")) g_join = true;
+    LocalFree(argv);
+}
+
 static void parse_config(void) {
     wchar_t exe[1024];
     GetModuleFileNameW(NULL, exe, ARRAY_LEN(exe));
@@ -188,6 +201,7 @@ static void parse_config(void) {
     g_cfg.hidecursor = true;
     g_cfg.lockmouse = true;
     load_ini(exe);
+    det_init();
 
     int argc;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -195,10 +209,22 @@ static void parse_config(void) {
         if (!wcscmp(argv[i], L"--root") && i + 1 < argc) wcsncpy(g_cfg.root, argv[++i], ARRAY_LEN(g_cfg.root) - 1);
         else if (!wcscmp(argv[i], L"--tplibs") && i + 1 < argc) wcsncpy(g_cfg.tplibs, argv[++i], ARRAY_LEN(g_cfg.tplibs) - 1);
         else if (!wcscmp(argv[i], L"--log") && i + 1 < argc) g_log_level = _wtoi(argv[++i]);
+        else if (!wcscmp(argv[i], L"--join")) {
+            /* Online play as the guest: --join [code] */
+            g_join = true;
+            if (i + 1 < argc && wcsncmp(argv[i + 1], L"--", 2)) {
+                char *c = wide_to_utf8(argv[++i]);
+                snprintf(g_join_code, sizeof g_join_code, "%s", c);
+                free(c);
+            }
+        }
         else if (!wcscmp(argv[i], L"--help") || !wcscmp(argv[i], L"-h")) { usage(); exit(0); }
         else { usage(); fatal("unknown argument: %ls", argv[i]); }
     }
     LocalFree(argv);
+
+    /* The online player needs no game, only SDL2.dll (tplibs, or next to the exe). */
+    if (g_join) return;
 
     /* Without --root, accept being run from inside the dump folder. */
     if (!g_cfg.root[0]) {
@@ -300,8 +326,28 @@ static int run_launcher(void) {
     return (int)rc;
 }
 
+/* fireteam.exe --join [code]: the online player, without the game. */
+static int run_client(void) {
+    wchar_t exe[1024], logpath[1100];
+    GetModuleFileNameW(NULL, exe, ARRAY_LEN(exe));
+    wchar_t *slash = wcsrchr(exe, L'\\');
+    if (slash) *slash = 0;
+    swprintf(logpath, ARRAY_LEN(logpath), L"%ls\\fireteam_online.log", exe);
+    log_init(logpath);
+    LOGI("Raven Claw online player");
+    if (!g_cfg.tplibs[0]) wcsncpy(g_cfg.tplibs, exe, ARRAY_LEN(g_cfg.tplibs) - 1);
+    timeBeginPeriod(1);
+    sdl_bridge_load();
+    return stream_client_main(g_join_code);
+}
+
 int main(void) {
     SetConsoleOutputCP(CP_UTF8);
+    parse_config_args_only();
+    if (g_join) {
+        parse_config();
+        return run_client();
+    }
     if (!GetEnvironmentVariableW(CHILD_ENV, NULL, 0)) {
         /* Validate the configuration here so errors show before relaunching. */
         parse_config();
@@ -337,6 +383,7 @@ int main(void) {
 
 static DWORD WINAPI game_thread(void *arg) {
     elf_module *game = arg;
+    det_main_thread();
 
     /* Shims. */
     elf_register_shims();

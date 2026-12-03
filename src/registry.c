@@ -32,6 +32,12 @@ void registry_add_table(const shim_entry *t, size_t n) {
     for (size_t i = 0; i < n; i++) registry_add(t[i].name, t[i].addr);
 }
 
+const char *registry_name_of(void *addr) {
+    for (size_t i = 0; i < REG_CAP; i++)
+        if (g_reg[i].name && g_reg[i].addr == addr) return g_reg[i].name;
+    return NULL;
+}
+
 void *registry_find(const char *name) {
     for (uint32_t i = hash_name(name) & (REG_CAP - 1);; i = (i + 1) & (REG_CAP - 1)) {
         if (!g_reg[i].name) return NULL;

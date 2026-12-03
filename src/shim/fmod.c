@@ -18,6 +18,7 @@
  * the same ChannelControl code and accept channel groups too. */
 #include "lx.h"
 #include "registry.h"
+#include "../det.h"
 #include <windows.h>
 
 typedef int FRES;
@@ -141,13 +142,83 @@ FN(FMOD_System_SetOutput, FRES, (H, int))
 static SYSV FRES studio_initialize(H s, int maxch, unsigned sflags, unsigned flags, void *extra) {
     /* FIRETEAM_NOSOUND=1: no audio device (unattended tests). */
     H core = NULL;
-    if (GetEnvironmentVariableA("FIRETEAM_NOSOUND", NULL, 0) &&
+    /* Deterministic test mode: mix only when Studio updates (on the game
+     * thread), without a sound device, so sound advances per frame. */
+    if (g_det && p_FMOD_Studio_System_GetLowLevelSystem()(s, &core) == FMOD_OK && core) {
+        LOGI("FMOD: deterministic test mode, non-realtime mixing = %d", p_FMOD_System_SetOutput()(core, 4 /* FMOD_OUTPUTTYPE_NOSOUND_NRT */));
+        sflags |= 0x2;  /* FMOD_STUDIO_INIT_SYNCHRONOUS_UPDATE */
+    } else if (GetEnvironmentVariableA("FIRETEAM_NOSOUND", NULL, 0) &&
         p_FMOD_Studio_System_GetLowLevelSystem()(s, &core) == FMOD_OK && core)
         LOGI("FMOD: no sound output (FIRETEAM_NOSOUND) = %d", p_FMOD_System_SetOutput()(core, 2 /* FMOD_OUTPUTTYPE_NOSOUND */));
     FRES r = p_FMOD_Studio_System_Initialize()(s, maxch, sflags, flags, extra);
     LOGI("FMOD::Studio::System::initialize(%d, %#x, %#x) = %d", maxch, sflags, flags, r);
     if (r == FMOD_OK) g_studio_sys = s;
     return r;
+}
+
+/* Online play (stream_host.cpp): a DSP at the head of the master channel
+ * group hands the final mix to the stream while passing it through
+ * unchanged. FMOD 1.10's FMOD_DSP_DESCRIPTION (plugin SDK version 110). */
+typedef FRES (__stdcall *dsp_read_fn)(void *state, float *in, float *out, unsigned len, int inch, int *outch);
+typedef struct {
+    unsigned pluginsdkversion;
+    char name[32];
+    unsigned version;
+    int numinputbuffers, numoutputbuffers;
+    void *create, *release, *reset;
+    dsp_read_fn read;
+    void *process, *setposition;
+    int numparameters;
+    void *paramdesc;
+    void *setfloat, *setint, *setbool, *setdata, *getfloat, *getint, *getbool, *getdata;
+    void *shouldiprocess, *userdata, *sys_register, *sys_deregister, *sys_mix;
+} fmod_dsp_desc;
+FN(FMOD_System_CreateDSP, FRES, (H, const fmod_dsp_desc *, H *))
+FN(FMOD_System_GetMasterChannelGroup, FRES, (H, H *))
+FN(FMOD_System_GetSoftwareFormat, FRES, (H, int *, int *, int *))
+FN(FMOD_ChannelGroup_AddDSP, FRES, (H, int, H))
+FN(FMOD_ChannelGroup_RemoveDSP, FRES, (H, H))
+FN(FMOD_DSP_Release, FRES, (H))
+void stream_host_audio(const float *pcm, int frames, int channels, int rate);
+static int g_mix_rate = 48000;
+static FRES __stdcall capture_read(void *state, float *in, float *out, unsigned len, int inch, int *outch) {
+    if (in && out && inch > 0) {
+        memcpy(out, in, (size_t)len * inch * sizeof(float));
+        stream_host_audio(in, (int)len, inch, g_mix_rate);
+    }
+    if (outch) *outch = inch;
+    return FMOD_OK;
+}
+bool fmod_capture(bool on) {
+    static H dsp, group;
+    if (!g_studio_sys) return false;
+    H core = NULL;
+    if (p_FMOD_Studio_System_GetLowLevelSystem()(g_studio_sys, &core) != FMOD_OK || !core) return false;
+    if (on && !dsp) {
+        static fmod_dsp_desc d;
+        memset(&d, 0, sizeof d);
+        d.pluginsdkversion = 110;
+        strcpy(d.name, "Raven Claw capture");
+        d.version = 1;
+        d.numinputbuffers = 1;
+        d.numoutputbuffers = 1;
+        d.read = capture_read;
+        int rate = 0, mode = 0, raw = 0;
+        if (p_FMOD_System_GetSoftwareFormat()(core, &rate, &mode, &raw) == FMOD_OK && rate > 0) g_mix_rate = rate;
+        FRES r = p_FMOD_System_CreateDSP()(core, &d, &dsp);
+        if (r == FMOD_OK) r = p_FMOD_System_GetMasterChannelGroup()(core, &group);
+        if (r == FMOD_OK) r = p_FMOD_ChannelGroup_AddDSP()(group, 0 /* FMOD_CHANNELCONTROL_DSP_HEAD */, dsp);
+        LOGI("FMOD: sound capture for streaming %s (%d Hz) = %d", r == FMOD_OK ? "on" : "failed", g_mix_rate, r);
+        if (r != FMOD_OK && dsp) { p_FMOD_DSP_Release()(dsp); dsp = NULL; }
+        return r == FMOD_OK;
+    }
+    if (!on && dsp) {
+        p_FMOD_ChannelGroup_RemoveDSP()(group, dsp);
+        p_FMOD_DSP_Release()(dsp);
+        dsp = NULL;
+        LOGI("FMOD: sound capture off");
+    }
+    return true;
 }
 
 /* Pausing the game (settings overlay): suspending the mixer stops every

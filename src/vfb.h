@@ -16,6 +16,13 @@ void vfb_size(int *w, int *h);   /* the game's resolution */
 void vfb_rect(int ww, int wh, int *x, int *y, int *w, int *h);
 /* Scale the game's picture into the window's back buffer. */
 void vfb_present(int ww, int wh);
+/* Copy the game's picture (BGRA, bottom-up, vfb_size) into buf. */
+bool vfb_read(void *buf);
+/* The game's picture scaled to w x h, top row first (BGRA), for streaming. */
+bool vfb_read_scaled(void *buf, int w, int h);
+/* Without a game (the streaming client): the shape of the picture shown in
+ * the window, used by vfb_rect for letterboxing and mouse mapping. */
+void vfb_set_aspect(int w, int h);
 
 #ifdef __cplusplus
 }

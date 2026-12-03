@@ -31,6 +31,16 @@ void sdl_game_size(int *w, int *h);     /* the resolution the game draws at, for
 void sdl_show_cursor(bool show);
 void sdl_quit_game(const char *why);  /* exits the process at once */
 
+/* The streaming client (no game): its own window, sound and frame loop. */
+bool sdl_client_open(void);
+bool sdl_client_pump(void);              /* false once the window is closed */
+void sdl_client_size(int *w, int *h);
+void sdl_client_present(void);           /* menu, swap, pacing */
+bool sdl_audio_open(int rate);           /* stereo signed 16-bit */
+void sdl_audio_queue(const void *pcm, uint32_t bytes);
+uint32_t sdl_audio_queued(void);
+void sdl_audio_clear(void);
+
 #ifdef __cplusplus
 }
 #endif

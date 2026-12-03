@@ -26,6 +26,10 @@
 #include "input.h"
 #include "game.h"
 #include "sdl.h"
+#include "det.h"
+#include "stream.h"
+#include "overlay.h"
+#include "vfb.h"
 #include <windows.h>
 
 #define IN_BASE        0x180ae80ull   /* the game's input block (0x61cd50 returns it) */
@@ -375,20 +379,44 @@ static SYSV int rio2_init(void) {
 }
 static SYSV int rio2_quit(void) { return 0; }
 
+/* The guest's buttons are player 2's. */
+static bool remote_down(int c, uint32_t b) {
+    switch (c) {
+    case C_TRIG2: return b & ST_BTN_TRIGGER;
+    case C_RELOAD2: return b & ST_BTN_RELOAD;
+    case C_GREN2: return b & ST_BTN_GRENADE;
+    case C_START2: return b & ST_BTN_START;
+    case C_COIN2: return b & ST_BTN_COIN;
+    default: return false;
+    }
+}
+
 static SYSV int rio2_update(int ms) {
     DWORD now = GetTickCount();
-    if (!g_first_tick) g_first_tick = now;
-    script_step(now - g_first_tick);
+    if (g_det) {
+        /* Deterministic test mode: frame-based time, scripted input only. */
+        now = (DWORD)(det_time_ns() / 1000000);
+        script_step(now);
+    } else {
+        if (!g_first_tick) g_first_tick = now;
+        script_step(now - g_first_tick);
+    }
 
     int nkeys = 0;
     const uint8_t *keys = sdl_keyboard_state(&nkeys);
     int mx = 0, my = 0, ww = 1, wh = 1;
     uint32_t mouse = sdl_mouse_state(&mx, &my, &ww, &wh);
+    if (g_det) { nkeys = 0; mouse = 0; mx = ww / 2; my = wh / 2; }
+    /* An online guest (stream_host.cpp) plays as player 2. */
+    float rx = 0.5f, ry = 0.5f;
+    uint32_t rb = 0;
+    bool remote = !g_det && stream_remote_input(&rx, &ry, &rb);
 
     bool changed = false;
     for (int c = 0; c < C_COUNT; c++) {
-        bool down = g_script_held[c] || (int)(g_pulse_until[c] - now) > 0;
-        for (int i = 0; i < MAX_BIND && !down && !g_suspended; i++) down = source_down(g_bind[c][i], keys, nkeys, mouse);
+        bool down = g_script_held[c] || (!g_det && (int)(g_pulse_until[c] - now) > 0);
+        for (int i = 0; i < MAX_BIND && !down && !g_suspended && !g_det; i++) down = source_down(g_bind[c][i], keys, nkeys, mouse);
+        if (!down && remote) down = remote_down(c, rb);
         uint32_t *slot = slot_of(k_ctl_slot[c][0], k_ctl_slot[c][1]);
         switch_update((switch_item *)(slot + 2), down, (uint32_t)ms, now, &changed);
     }
@@ -397,7 +425,9 @@ static SYSV int rio2_update(int ms) {
     float gx[2], gy[2];
     gx[0] = (float)mx / (float)(ww > 0 ? ww : 1);
     gy[0] = (float)my / (float)(wh > 0 ? wh : 1);
-    pad_cursor((float)ms, &gx[1], &gy[1]);
+    if (g_det) gx[1] = gy[1] = 0.5f;
+    else if (remote) { gx[1] = rx; gy[1] = ry; }
+    else pad_cursor((float)ms, &gx[1], &gy[1]);
     if (g_suspended) return changed ? 1 : 0;  /* guns keep their last position */
     axis_set_fn set = (axis_set_fn)AXIS_SET;
     for (int g = 0; g < 2; g++) {
@@ -460,6 +490,61 @@ void input_debug_dump(void) {
         uint32_t *e = (uint32_t *)(MAP_ENTRIES + 8ull * i);
         LOGI("input:   map %#x -> %#x", e[0], e[1]);
     }
+}
+
+/* ---- the streaming client (no game): this PC's controls as the guest ---- */
+void input_client_init(void) {
+    bind_defaults();
+    bind_from_config();
+}
+
+/* Player 1's and player 2's bindings both work on the guest's PC. */
+uint32_t input_client_buttons(void) {
+    if (g_suspended) return 0;
+    int nkeys = 0;
+    const uint8_t *keys = sdl_keyboard_state(&nkeys);
+    int mx, my, ww, wh;
+    uint32_t mouse = sdl_mouse_state(&mx, &my, &ww, &wh);
+    static const struct { int c1, c2; uint32_t bit; } map[] = {
+        {C_TRIG1, C_TRIG2, ST_BTN_TRIGGER}, {C_RELOAD1, C_RELOAD2, ST_BTN_RELOAD}, {C_GREN1, C_GREN2, ST_BTN_GRENADE},
+        {C_START1, C_START2, ST_BTN_START}, {C_COIN1, C_COIN2, ST_BTN_COIN},
+    };
+    uint32_t b = 0;
+    for (size_t k = 0; k < ARRAY_LEN(map); k++)
+        for (int i = 0; i < MAX_BIND; i++)
+            if (source_down(g_bind[map[k].c1][i], keys, nkeys, mouse) || source_down(g_bind[map[k].c2][i], keys, nkeys, mouse))
+                b |= map[k].bit;
+    return b;
+}
+
+/* Aim: the mouse over the picture, or the first controller's sticks once
+ * they have been moved (until the mouse moves again). */
+void input_client_aim(float ms, float *x, float *y) {
+    static float px = 0.5f, py = 0.5f;  /* the pad cursor's last position */
+    static int last_mx = -1, last_my = -1;
+    static bool use_pad;
+    int mx, my, ww, wh;
+    sdl_mouse_state(&mx, &my, &ww, &wh);
+    /* The window's own mouse messages (overlay.cpp) are the reference here:
+     * the position relative to the picture, which vfb_rect places. */
+    int wx, wy;
+    if (overlay_mouse_pos(&wx, &wy)) {
+        int cw, ch, rx, ry;
+        sdl_client_size(&cw, &ch);
+        vfb_rect(cw, ch, &rx, &ry, &ww, &wh);
+        mx = wx - rx;
+        my = wy - ry;
+    }
+    if (mx != last_mx || my != last_my) { use_pad = false; last_mx = mx; last_my = my; }
+    float nx, ny;
+    pad_cursor(ms, &nx, &ny);
+    if (nx != px || ny != py) use_pad = true;
+    px = nx; py = ny;
+    if (use_pad) { *x = px; *y = py; return; }
+    *x = ww > 0 ? (float)mx / (float)ww : 0.5f;
+    *y = wh > 0 ? (float)my / (float)wh : 0.5f;
+    if (*x < 0) *x = 0; if (*x > 1) *x = 1;
+    if (*y < 0) *y = 0; if (*y > 1) *y = 1;
 }
 
 void input_install(void) {

@@ -27,6 +27,11 @@ int  input_capture_poll(void);
 void input_set_suspended(bool on);
 void input_pulse(int c, int ms);
 bool input_pulse_active(void);           /* a pulse is still being held */
+
+/* ---- the streaming client (stream_client.cpp) ---- */
+void input_client_init(void);            /* bindings only (no game) */
+uint32_t input_client_buttons(void);     /* ST_BTN_* from this PC's controls */
+void input_client_aim(float ms, float *x, float *y);  /* 0..1 across the picture */
 enum { INPUT_TEST = 0, INPUT_SERVICE = 1, INPUT_COIN1 = 4 };
 
 #ifdef __cplusplus

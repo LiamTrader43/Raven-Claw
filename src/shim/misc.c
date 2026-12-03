@@ -5,6 +5,7 @@
 #include <time.h>
 #include <sys/timeb.h>
 #include <intrin.h>
+#include "../det.h"
 
 /* ================= errno ================= */
 static __declspec(thread) int t_errno;
@@ -234,6 +235,7 @@ void lx_clock_pause(bool on) {
 }
 
 int64_t lx_realtime_ns(void) {
+    if (g_det) return DET_EPOCH_NS + det_time_ns();
     FILETIME ft;
     GetSystemTimePreciseAsFileTime(&ft);
     int64_t lag = clock_lag(qpc_now());
@@ -242,20 +244,66 @@ int64_t lx_realtime_ns(void) {
     return ft_to_unix_sec(ft) * 1000000000LL + ft_to_unix_nsec(ft) - lag_ns;
 }
 
+/* Deterministic test mode: the game's time is the frame number (det.c). */
 static void now_timespec(lx_timespec *ts) {
-    int64_t ns = lx_realtime_ns();
+    int64_t ns = g_det ? DET_EPOCH_NS + det_time_ns() : lx_realtime_ns();
     ts->tv_sec = ns / 1000000000LL;
     ts->tv_nsec = ns % 1000000000LL;
 }
 
 static void mono_timespec(lx_timespec *ts) {
+    if (g_det) {
+        int64_t ns = DET_MONO_NS + det_time_ns();
+        ts->tv_sec = ns / 1000000000LL;
+        ts->tv_nsec = ns % 1000000000LL;
+        return;
+    }
     int64_t f = qpc_freq(), now = qpc_now();
     int64_t c = now - clock_lag(now);
     ts->tv_sec = c / f;
     ts->tv_nsec = (int64_t)((c % f) * 1000000000LL / f);
 }
 
+/* Deterministic test mode diagnostics: a caller that keeps reading the
+ * clock (or sleeping) while no new frame comes is waiting for time that only
+ * frames advance. Each such caller is logged once. */
+static void det_note(void *ret, void **slot, const char *what) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static uint64_t frame = ~0ull;
+    static struct { void *ret; const char *what; uint32_t n; bool told; } t[32];
+    AcquireSRWLockExclusive(&lock);
+    uint64_t f = (uint64_t)det_time_ns();
+    if (f != frame) {
+        frame = f;
+        for (int i = 0; i < 32; i++) t[i].n = 0;
+    }
+    int i;
+    for (i = 0; i < 32 && t[i].ret && (t[i].ret != ret || t[i].what != what); i++) {}
+    if (i < 32) {
+        if (!t[i].ret) { t[i].ret = ret; t[i].what = what; }
+        if (++t[i].n == 20000 && !t[i].told) {
+            t[i].told = true;
+            char desc[256];
+            elf_describe_addr((uintptr_t)ret, desc, sizeof desc);
+            LOGW("det: %s called 20000 times on frame %llu from %s (thread %lu)", what, (unsigned long long)f, desc, GetCurrentThreadId());
+            /* the callers above it: game code addresses on the stack */
+            int shown = 0;
+            for (int k = 1; k < 96 && shown < 8; k++) {
+                uintptr_t v = (uintptr_t)slot[k];
+                if (v >= 0x400000 && v < 0x1137590 && elf_module_for_addr(v)) {
+                    elf_describe_addr(v, desc, sizeof desc);
+                    LOGW("det:   stack+%d %s", k * 8, desc);
+                    shown++;
+                }
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+}
+#define DET_NOTE(what) do { if (g_det) det_note(__builtin_return_address(0), (void **)_AddressOfReturnAddress(), what); } while (0)
+
 static SYSV int64_t sh_time(int64_t *t) {
+    DET_NOTE("time");
     lx_timespec ts;
     now_timespec(&ts);
     if (t) *t = ts.tv_sec;
@@ -263,6 +311,8 @@ static SYSV int64_t sh_time(int64_t *t) {
 }
 
 static SYSV int sh_gettimeofday(lx_timeval *tv, void *tz) {
+    DET_NOTE("gettimeofday");
+    det_polled();
     lx_timespec ts;
     now_timespec(&ts);
     if (tv) { tv->tv_sec = ts.tv_sec; tv->tv_usec = ts.tv_nsec / 1000; }
@@ -273,6 +323,8 @@ static SYSV int sh_gettimeofday(lx_timeval *tv, void *tz) {
 static SYSV int sh_settimeofday(const lx_timeval *tv, const void *tz) { return lx_fail(LX_EPERM); }
 
 static SYSV int sh_clock_gettime(int clk, lx_timespec *ts) {
+    DET_NOTE("clock_gettime");
+    det_polled();
     switch (clk) {
     case 0: case 5: /* REALTIME(_COARSE) */
         now_timespec(ts);
@@ -314,6 +366,7 @@ static SYSV int64_t sh_clock(void) {
 
 /* High-resolution sleep: waitable timer, falling back to Sleep. */
 static void sleep_ns(int64_t ns) {
+    det_slept(ns);
     if (ns <= 0) { SwitchToThread(); return; }
     static __declspec(thread) HANDLE timer;
     if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -328,11 +381,12 @@ static void sleep_ns(int64_t ns) {
 }
 
 static SYSV int sh_nanosleep(const lx_timespec *req, lx_timespec *rem) {
+    DET_NOTE("nanosleep");
     sleep_ns(req->tv_sec * 1000000000LL + req->tv_nsec);
     if (rem) rem->tv_sec = rem->tv_nsec = 0;
     return 0;
 }
-static SYSV int sh_usleep(uint32_t us) { sleep_ns((int64_t)us * 1000); return 0; }
+static SYSV int sh_usleep(uint32_t us) { DET_NOTE("usleep"); sleep_ns((int64_t)us * 1000); return 0; }
 static SYSV unsigned sh_sleep(unsigned s) { sleep_ns((int64_t)s * 1000000000LL); return 0; }
 
 /* struct tm: Linux adds tm_gmtoff (long) and tm_zone (char*) after the 9 ints. */

@@ -23,6 +23,8 @@
 #include "adj.h"
 #include "overlay.h"
 #include "vfb.h"
+#include "det.h"
+#include "stream.h"
 #include <windows.h>
 
 #define SDL_INIT_VIDEO 0x20u
@@ -77,10 +79,18 @@ static struct {
     void (*SetWindowSize)(void *, int, int);
     int (*SetWindowDisplayMode)(void *, const void *);
     int (*SetWindowMouseRect)(void *, const void *);
+    uint32_t (*OpenAudioDevice)(const char *, int, const void *, void *, int);
+    int (*QueueAudio)(uint32_t, const void *, uint32_t);
+    uint32_t (*GetQueuedAudioSize)(uint32_t);
+    void (*ClearQueuedAudio)(uint32_t);
+    void (*PauseAudioDevice)(uint32_t, int);
 } S;
 
 static void *g_window;
 static int g_game_w, g_game_h;  /* the size the game created its window at */
+/* The picture is scaled into the window: the game's off-screen buffer, or
+ * the streaming client's video. The window can then take any size. */
+static bool scalable(void) { return vfb_active() || stream_client_mode(); }
 
 /* Centre the window on its monitor, keeping a framed window's title bar
  * inside the work area (a 1080-pixel game in a frame doesn't fit on a
@@ -106,7 +116,7 @@ static void place_window(void) {
      * 1080-line monitor): shrink it, keeping the game's shape. */
     int fw = (wr.right - wr.left) - cr.right, fh = (wr.bottom - wr.top) - cr.bottom;
     int aw = (area.right - area.left) - fw, ah = (area.bottom - area.top) - fh;
-    if (vfb_active() && cr.right > 0 && cr.bottom > 0 && (cr.right > aw || cr.bottom > ah)) {
+    if (scalable() && cr.right > 0 && cr.bottom > 0 && (cr.right > aw || cr.bottom > ah)) {
         int nw = cr.right, nh = cr.bottom;
         if (nw > aw) { nh = (int)((int64_t)nh * aw / nw); nw = aw; }
         if (nh > ah) { nw = (int)((int64_t)nw * ah / nh); nh = ah; }
@@ -177,6 +187,11 @@ void sdl_bridge_load(void) {
     BIND(SetWindowSize, "SDL_SetWindowSize");
     BIND(SetWindowDisplayMode, "SDL_SetWindowDisplayMode");
     BIND(SetWindowMouseRect, "SDL_SetWindowMouseRect");
+    BIND(OpenAudioDevice, "SDL_OpenAudioDevice");
+    BIND(QueueAudio, "SDL_QueueAudio");
+    BIND(GetQueuedAudioSize, "SDL_GetQueuedAudioSize");
+    BIND(ClearQueuedAudio, "SDL_ClearQueuedAudio");
+    BIND(PauseAudioDevice, "SDL_PauseAudioDevice");
 #undef BIND
     uint8_t v[3];
     S.GetVersion(v);
@@ -383,15 +398,15 @@ void sdl_apply_display(void) {
     if (g_cfg.windowed) {
         S.SetWindowFullscreen(g_window, 0);
         S.SetWindowBordered(g_window, !g_cfg.borderless);
-        S.SetWindowResizable(g_window, vfb_active() && !g_cfg.borderless);
-        if (vfb_active()) {
+        S.SetWindowResizable(g_window, scalable() && !g_cfg.borderless);
+        if (scalable()) {
             if (g_cfg.borderless) S.SetWindowSize(g_window, mw, mh);
             else S.SetWindowSize(g_window, g_cfg.width, g_cfg.height);
         }
         place_window_soon(500);
     } else {
         struct { uint32_t format; int w, h, refresh; void *driverdata; } mode = {0, mw, mh, 0, NULL};
-        if (vfb_active()) {
+        if (scalable()) {
             S.SetWindowSize(g_window, mw, mh);
             S.SetWindowDisplayMode(g_window, &mode);
         }
@@ -403,7 +418,7 @@ void sdl_apply_display(void) {
  * borderless and fullscreen use the monitor's resolution. The game keeps
  * drawing at the size it started with, scaled to fit. */
 void sdl_apply_size(void) {
-    if (!g_window || !vfb_active() || !g_cfg.windowed || g_cfg.borderless) return;
+    if (!g_window || !scalable() || !g_cfg.windowed || g_cfg.borderless) return;
     S.SetWindowSize(g_window, g_cfg.width, g_cfg.height);
     place_window_soon(300);
 }
@@ -418,6 +433,7 @@ void sdl_show_cursor(bool show) { S.ShowCursor(show ? 1 : 0); }
  * expects to exit, so its shutdown path is skipped. */
 void sdl_quit_game(const char *why) {
     LOGI("quit (%s), exiting", why);
+    stream_host_stop();  /* online play: tell the guest, close the router port */
     TerminateProcess(GetCurrentProcess(), 0);
 }
 int sdl_pad_button_from_name(const char *name) { return S.GameControllerGetButtonFromString(name); }
@@ -534,12 +550,18 @@ static void capture_backbuffer(void *win) {
     pixel_store(0x0D05, align);
     bind_buf(0x88EB, pbo);
     bind_fb(0x8CA8, fb);
-    wchar_t path[1100];
+    wchar_t path[1100], dir[1100];
     static int seq;
+    if (g_cfg.halo[0]) swprintf(dir, ARRAY_LEN(dir), L"%ls\\env", g_cfg.halo);
+    else {  /* the online player has no game folder: next to the exe */
+        GetModuleFileNameW(NULL, dir, ARRAY_LEN(dir));
+        wchar_t *slash = wcsrchr(dir, L'\\');
+        if (slash) *slash = 0;
+    }
     if (GetEnvironmentVariableA("FIRETEAM_SHOT_SEQ", NULL, 0))
-        swprintf(path, ARRAY_LEN(path), L"%ls\\env\\shot_%03d.bmp", g_cfg.halo, seq++);
+        swprintf(path, ARRAY_LEN(path), L"%ls\\shot_%03d.bmp", dir, seq++);
     else
-        swprintf(path, ARRAY_LEN(path), L"%ls\\env\\shot.bmp", g_cfg.halo);
+        swprintf(path, ARRAY_LEN(path), L"%ls\\shot.bmp", dir);
     FILE *f = _wfopen(path, L"wb");
     if (f) {
         uint8_t hdr[54] = {'B', 'M'};
@@ -672,6 +694,8 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
     frames++;
     window_upkeep();
     bool hold = overlay_wants_pause() && !input_pulse_active();
+    det_frame();  /* deterministic test mode: hash the game's frame, advance its clock */
+    stream_host_frame();  /* online play: send this frame to the guest */
     present(w);
     overlay_frame();
     DWORD now = GetTickCount();
@@ -693,6 +717,16 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
         g_cfg.windowed = !g_cfg.windowed;
         sdl_apply_display();
         LOGI("test: display mode -> %s", g_cfg.windowed ? "windowed" : "fullscreen");
+    }
+    static bool host_done;
+    if (!host_done && now - first_tick > 15000 && GetEnvironmentVariableA("FIRETEAM_HOST", NULL, 0)) {
+        host_done = true;
+        stream_host_start();
+    }
+    static bool host_shown;  /* FIRETEAM_HOST_SHOW: then open the Online tab (screenshots) */
+    if (host_done && !host_shown && now - first_tick > 25000 && GetEnvironmentVariableA("FIRETEAM_HOST_SHOW", NULL, 0)) {
+        host_shown = true;
+        overlay_show_online();
     }
     if (!test_done && now - first_tick > 30000) {
         test_done = true;
@@ -789,3 +823,70 @@ void *sdl_bridge_find(const char *name) {
         if (!strcmp(k_wrappers[i].name, name)) return k_wrappers[i].fn;
     return NULL;
 }
+
+/* ---- the streaming client: a window of its own, without the game ---- */
+
+static uint32_t g_audio_dev;
+
+bool sdl_client_open(void) {
+    if (S.Init(0x20 | 0x10 | 0x200 | 0x2000)) {  /* video, audio, joystick, game controller */
+        LOGE("SDL_Init: %s", S.GetError());
+        return false;
+    }
+    S.GL_SetAttribute(17, 3);  /* GL 3.3 compatibility, as the game uses */
+    S.GL_SetAttribute(18, 3);
+    S.GL_SetAttribute(21, 2);
+    S.GL_SetAttribute(5, 1);
+    int w = g_cfg.width, h = g_cfg.height;
+    uint32_t flags = 0x2;  /* SDL_WINDOW_OPENGL */
+    if (!g_cfg.windowed || g_cfg.borderless) sdl_monitor_size(&w, &h);
+    if (!g_cfg.windowed) flags |= SDL_WINDOW_FULLSCREEN;
+    else flags |= g_cfg.borderless ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE;
+    g_window = S.CreateWin("Raven Claw (online)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
+    if (!g_window) { LOGE("SDL_CreateWindow: %s", S.GetError()); return false; }
+    if (!S.GL_CreateContext(g_window)) { LOGE("SDL_GL_CreateContext: %s", S.GetError()); return false; }
+    S.GL_SetSwapInterval(g_cfg.vsync > 0 ? 1 : 0);
+    if (g_cfg.hidecursor) S.ShowCursor(0);
+    if (g_cfg.windowed) place_window_soon(100);
+    overlay_init();
+    return true;
+}
+
+/* Returns false when the window has been closed. */
+bool sdl_client_pump(void) {
+    uint8_t ev[56];
+    while (S.PollEvent(ev)) {
+        uint32_t type;
+        memcpy(&type, ev, 4);
+        if (type == 0x100) return false;  /* SDL_QUIT */
+    }
+    window_upkeep();
+    return true;
+}
+
+void sdl_client_size(int *w, int *h) { client_size(w, h); }
+
+void sdl_client_present(void) {
+    overlay_frame();
+    debug_shot(g_window);
+    S.GL_SwapWindow(g_window);
+    frame_limit(g_cfg.fpscap > 0 ? g_cfg.fpscap : 60);
+}
+
+bool sdl_audio_open(int rate) {
+    if (g_audio_dev) return true;
+    if (GetEnvironmentVariableA("FIRETEAM_NOSOUND", NULL, 0)) return false;
+    struct { int freq; uint16_t format; uint8_t channels, silence; uint16_t samples, padding; uint32_t size; void *cb, *ud; } want, have;
+    memset(&want, 0, sizeof want);
+    want.freq = rate;
+    want.format = 0x8010;  /* AUDIO_S16LSB */
+    want.channels = 2;
+    want.samples = 512;
+    g_audio_dev = S.OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (!g_audio_dev) { LOGW("stream: no sound output: %s", S.GetError()); return false; }
+    S.PauseAudioDevice(g_audio_dev, 0);
+    return true;
+}
+void sdl_audio_queue(const void *pcm, uint32_t bytes) { if (g_audio_dev) S.QueueAudio(g_audio_dev, pcm, bytes); }
+uint32_t sdl_audio_queued(void) { return g_audio_dev ? S.GetQueuedAudioSize(g_audio_dev) : 0; }
+void sdl_audio_clear(void) { if (g_audio_dev) S.ClearQueuedAudio(g_audio_dev); }

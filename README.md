@@ -26,6 +26,8 @@ cabinet's guns, a resizable window or fullscreen at any resolution, and an in-ga
   quit button.
 - Skips the cabinet-only boot steps a PC can't pass (gun calibration, filesystem integrity test).
 - Keeps the mouse inside the game while it has focus.
+- **Online play**: host a game and send a friend a code; they join as player 2 with the game
+  streamed to them, and don't need the game files.
 
 ## Status
 
@@ -151,6 +153,47 @@ aiming follows the scaled picture. A different resolution becomes the game's own
 While the game window has focus, the mouse is kept on the game's picture. It is free while the F1
 menu is open, so the window can be moved or resized, and when you switch to another window.
 
+## Online play
+
+One player hosts: the game runs on their PC as usual, and the picture and sound are streamed to the
+other player, whose gun and buttons are sent back and play as player 2. The other player only needs
+`fireteam.exe` (and SDL2.dll), not the game.
+
+**To host**: open the F1 menu, go to **Online** and click **Host an online game**. After a few
+seconds a join code appears; click **Copy** and send it to your friend. When they join, the status
+says *Player 2 is connected*. **Stop hosting** (or quitting) ends the session.
+
+**To join**: run `fireteam.exe --join`, paste the code and click **Join** (or run `fireteam.exe
+--join <code>` directly). `fireteam-online.exe`, built next to `fireteam.exe`, does the first
+without a console window; it is what players who only join need to run. If you already have the
+game running, the **Join** box on its Online tab does the same: it closes your game and opens the
+online player. Aim with the mouse or a controller's sticks; your usual controls (both player 1's
+and player 2's bindings) work. The online player window has the same Display and Controls settings
+as the game.
+
+How players reach each other, without a server:
+
+- The host's router is asked to forward UDP port 47300 to the host's PC (UPnP, which most home
+  routers allow; the forward is removed when hosting stops and expires after 4 hours anyway).
+- If that isn't possible, the code carries the address the internet sees (found through a public
+  STUN server). Some routers let a friend in this way, but most drop packets from someone the host
+  hasn't sent anything to.
+- **Reply code.** If the guest hasn't connected after a few seconds, its window shows a short
+  *reply code* (`XXXX-XXXX-XXXX-XXXX`). The guest sends it back to the host, who pastes it into
+  **Friend's reply code** on the Online tab and clicks **Connect**. Both PCs then send to each
+  other, so each router sees the other player's packets as replies and lets them in ("UDP hole
+  punching"). The guest keeps trying for 5 minutes, so there's time to send the code. This works
+  with most home routers; it fails when a router gives the PC a different public port for each
+  address it talks to (the log then says so). In that case the host has to forward UDP port 47300
+  to their PC in the router.
+- Players on the same network connect through the LAN address in the code.
+
+The code also carries a secret, so only people you gave it to can join. The stream is 1280x720 at
+60 frames per second and about 10 Mbit/s; the host needs that much upload bandwidth. The guest sees
+the game slightly later than the host (encoding, the network and decoding), so aiming leads a little.
+The host's graphics card encodes the video when it can (NVIDIA, AMD and Intel all provide an
+encoder), otherwise Windows' software encoder does.
+
 ## Settings reference (`fireteam.ini`)
 
 | Key | Default | Meaning |
@@ -183,6 +226,16 @@ menu is open, so the window can be moved or resized, and when you switch to anot
 - **"unimplemented import called: <name>"**: the game called a Linux function this port doesn't
   provide yet. Please open an issue with the name and what you were doing. At log level 3 or higher
   every import that has no implementation is listed at startup.
+- **Online play** logs to `fireteam.log` on the host and to `fireteam_online.log` next to
+  `fireteam.exe` on the guest, including the frame rate, bitrate and ping every 10 seconds.
+- **A friend can't connect**: the host's log says *no UPnP router found* when the router didn't
+  open the port. Use the reply code (see [Online play](#online-play)); if that fails too, forward
+  UDP port 47300 to the host's PC. The guest's log says *the host is sending to this PC* once the
+  host's packets get through after a reply code, and *gave up* when it stops trying. Hosting and
+  joining from the same network over the internet address doesn't work on most routers; use the
+  join code as is (it carries the LAN address too).
+- **"no usable H.264 video encoder" / "no H.264 video decoder"** in online play: Windows "N"
+  editions ship without Media Foundation; install Microsoft's Media Feature Pack.
 - **A crash** writes the faulting address, the registers and the likely call stack to
   `fireteam.log`.
 
@@ -251,6 +304,16 @@ menu is open, so the window can be moved or resized, and when you switch to anot
   behind by the time paused (`shim/misc.c`), so the game sees no jump; FMOD's mixer is suspended.
   The menu's Insert coin and Service credit buttons let the game run until the button press is
   over.
+- **Online play.** Each frame the game draws is scaled to 1280x720 on the GPU, read back, converted
+  to NV12 and encoded to H.264 by a Media Foundation encoder (`mfcodec.cpp`) set up for streaming:
+  low-latency mode, constant bitrate, no B-frames, a keyframe every 2 s and whenever the guest
+  reports a loss. The sound is the final FMOD mix, taken by a pass-through DSP on the master
+  channel group and sent as 48 kHz stereo PCM. Everything travels as UDP packets of at most 1200
+  bytes (`stream.h`); video frames are split into fragments, and the guest skips decoding after a
+  lost fragment until the next keyframe. The guest's position and buttons arrive about 60 times a
+  second and are fed to the emulated I/O board as player 2 (`stream_host.cpp`, `input.c`). The
+  guest (`stream_client.cpp`) is the same program without the game: an SDL window, Media
+  Foundation's H.264 decoder, SDL audio with a small jitter buffer, and the F1 menu.
 - **Paths.** `/pm/...` maps to `<root>\pm\...`, and `/tmp` and `/home` map to `pm\g7\halo\env\...`.
   `/proc/cpuinfo`, `/proc/meminfo`, `/dev/urandom` and a few `/sys` files are generated
   (`src/vfs.c`).
@@ -269,6 +332,12 @@ src/vfb.c         off-screen buffer the game draws into, scaled to the window
 src/input.c       emulated RIO2 I/O board, bindings, gun calibration, scripted input
 src/overlay.cpp   F1 settings menu (Dear ImGui)
 src/adj.c         the game's operator settings: list, read, write
+src/netplay.c     online play transport: UDP, UPnP port forwarding, STUN, join and reply codes
+src/stream_host.cpp    online play, host: frame capture, encoding, sending, player 2 input
+src/stream_client.cpp  online play, guest: the --join window, decoding, sound, input
+src/mfcodec.cpp   H.264 encoder and decoder (Media Foundation)
+src/launcher/join_online.c  fireteam-online.exe: runs fireteam.exe --join without a console
+src/det.c         deterministic test mode (research for lockstep play, see below)
 src/fmt.c         printf/scanf engines over a System V va_list
 src/vfs.c         generated /proc, /sys and /dev files
 src/gl_sigs.inc   argument classes of every OpenGL function (generated)
@@ -289,7 +358,20 @@ These are environment variables read by `fireteam.exe`:
   moves player 1's gun (`aim2=` for player 2) at times after the first frame, for unattended tests.
   For example: `20000:test,20300:test-`.
 - `FIRETEAM_INI=<path>` reads (and saves) another settings file instead of `fireteam.ini`, and
-  `FIRETEAM_NOSOUND=1` opens no audio device, for unattended test runs.
+  `FIRETEAM_NOSOUND=1` opens no audio device (in the game and the online player), for unattended
+  test runs.
+- Online play: `FIRETEAM_HOST=1` starts hosting 15 s in (`FIRETEAM_HOST_SHOW=1` then opens the
+  Online tab), `FIRETEAM_HOST_CODEFILE=<path>` writes the join code to a file,
+  `FIRETEAM_LANONLY=1` uses neither the router nor STUN, `FIRETEAM_NOUPNP=1` leaves the router
+  alone, `FIRETEAM_NOLAN=1` leaves the LAN address out of the code, and
+  `FIRETEAM_HOST_REPLYFILE=<path>` takes a reply code from that file. The online player's
+  `FIRETEAM_REPLY_FILE=<path>` writes its reply code to a file.
+- `FIRETEAM_DET=<tag>` runs the game in a deterministic test mode: its clocks advance per frame,
+  its random numbers and input are fixed, and every frame's picture is hashed into
+  `pm\g7\halo\env\det_<tag>.txt`, so two runs can be compared frame by frame
+  (`FIRETEAM_DET_SAVE=<frame>,...` also saves those frames). Written to find out whether two PCs
+  could each run the game in lockstep; so far they can't: video playback and per-frame time
+  budgets make even two runs on one PC drift apart.
 - `FIRETEAM_INPUTPROBE=1` logs each input ID the game polls and dumps its input mapping table.
 - `FIRETEAM_OVERLAY_TAB=<0-3>` opens the F1 menu at startup on that tab.
 - `FIRETEAM_ADJDUMP=1` logs every operator setting with its range 40 s in.

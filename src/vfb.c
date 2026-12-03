@@ -126,20 +126,24 @@ void vfb_init(int w, int h) {
     LOGI("display: the game draws at %dx%d%s, scaled to the window", w, h, srgb ? " (sRGB)" : "");
 }
 
+static int g_aspect_w, g_aspect_h;
+void vfb_set_aspect(int w, int h) { g_aspect_w = w; g_aspect_h = h; }
+
 void vfb_rect(int ww, int wh, int *x, int *y, int *w, int *h) {
-    if (!g_on || ww <= 0 || wh <= 0) {
+    int pw = g_on ? g_w : g_aspect_w, ph = g_on ? g_h : g_aspect_h;
+    if (pw <= 0 || ph <= 0 || ww <= 0 || wh <= 0) {
         *x = *y = 0;
         *w = ww;
         *h = wh;
         return;
     }
     /* Largest rectangle of the game's aspect ratio, centred. */
-    if ((int64_t)ww * g_h > (int64_t)wh * g_w) {
+    if ((int64_t)ww * ph > (int64_t)wh * pw) {
         *h = wh;
-        *w = (int)((int64_t)wh * g_w / g_h);
+        *w = (int)((int64_t)wh * pw / ph);
     } else {
         *w = ww;
-        *h = (int)((int64_t)ww * g_h / g_w);
+        *h = (int)((int64_t)ww * ph / pw);
     }
     *x = (ww - *w) / 2;
     *y = (wh - *h) / 2;
@@ -184,6 +188,78 @@ void vfb_present(int ww, int wh) {
     glReadBuffer((GLenum)read_buf);
     G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, (GLuint)draw_fb);
     glDrawBuffer((GLenum)draw_buf);
+}
+
+bool vfb_read(void *buf) {
+    if (!g_on) return false;
+    GLint read_fb, read_buf, pbo, align;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_, &read_fb);
+    glGetIntegerv(GL_READ_BUFFER, &read_buf);
+    glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pbo);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+    static void(APIENTRY *bind_buffer)(GLenum, GLuint);
+    if (!bind_buffer) *(void **)&bind_buffer = proc("glBindBuffer");
+    if (bind_buffer) bind_buffer(0x88EB /* GL_PIXEL_PACK_BUFFER */, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, g_fb);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_);
+    glReadPixels(0, 0, g_w, g_h, 0x80E1 /* GL_BGRA */, GL_UNSIGNED_BYTE, buf);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, (GLuint)read_fb);
+    glReadBuffer((GLenum)read_buf);
+    glPixelStorei(GL_PACK_ALIGNMENT, align);
+    if (bind_buffer) bind_buffer(0x88EB, (GLuint)pbo);
+    return true;
+}
+
+bool vfb_read_scaled(void *buf, int w, int h) {
+    if (!g_on || w <= 0 || h <= 0) return false;
+    static GLuint fb, rb;
+    static int cw, ch;
+    GLint read_fb, draw_fb, read_buf, draw_buf, pbo, align, rbind;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_, &read_fb);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING_, &draw_fb);
+    glGetIntegerv(GL_READ_BUFFER, &read_buf);
+    glGetIntegerv(GL_DRAW_BUFFER, &draw_buf);
+    glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pbo);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING_, &rbind);
+    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST), discard = glIsEnabled(GL_RASTERIZER_DISCARD_),
+              srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB_);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_RASTERIZER_DISCARD_);
+    glDisable(GL_FRAMEBUFFER_SRGB_);
+    if (!fb || cw != w || ch != h) {
+        if (!fb) { G.GenFramebuffers(1, &fb); G.GenRenderbuffers(1, &rb); }
+        G.BindRenderbuffer(GL_RENDERBUFFER_, rb);
+        G.RenderbufferStorage(GL_RENDERBUFFER_, GL_RGBA8_, w, h);
+        G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, fb);
+        G.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_RENDERBUFFER_, rb);
+        cw = w; ch = h;
+    }
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, g_fb);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_);
+    G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, fb);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_);
+    /* flipped vertically, so rows come out top first */
+    G.BlitFramebuffer(0, 0, g_w, g_h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, w == g_w && h == g_h ? GL_NEAREST : GL_LINEAR);
+    static void(APIENTRY *bind_buffer)(GLenum, GLuint);
+    if (!bind_buffer) *(void **)&bind_buffer = proc("glBindBuffer");
+    if (bind_buffer) bind_buffer(0x88EB, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, fb);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_);
+    glReadPixels(0, 0, w, h, 0x80E1 /* GL_BGRA */, GL_UNSIGNED_BYTE, buf);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    if (discard) glEnable(GL_RASTERIZER_DISCARD_);
+    if (srgb) glEnable(GL_FRAMEBUFFER_SRGB_);
+    G.BindRenderbuffer(GL_RENDERBUFFER_, (GLuint)rbind);
+    G.BindFramebuffer(GL_READ_FRAMEBUFFER_, (GLuint)read_fb);
+    glReadBuffer((GLenum)read_buf);
+    G.BindFramebuffer(GL_DRAW_FRAMEBUFFER_, (GLuint)draw_fb);
+    glDrawBuffer((GLenum)draw_buf);
+    glPixelStorei(GL_PACK_ALIGNMENT, align);
+    if (bind_buffer) bind_buffer(0x88EB, (GLuint)pbo);
+    return true;
 }
 
 /* ---- the game's view (System V wrappers) ---- */

@@ -31,6 +31,7 @@ extern "C" {
 #include "overlay.h"
 #include "sdl.h"
 #include "vfb.h"
+#include "stream.h"
 }
 
 #include <windows.h>
@@ -75,7 +76,20 @@ static void set_visible(bool v) {
     if (!v && g_dirty) save_ini();
 }
 
+// The mouse position in the window (client pixels), from its messages.
+static volatile LONG g_mouse_x = -1, g_mouse_y = -1;
+extern "C" bool overlay_mouse_pos(int *x, int *y) {
+    if (g_mouse_x < 0) return false;
+    *x = g_mouse_x;
+    *y = g_mouse_y;
+    return true;
+}
+
 static LRESULT CALLBACK overlay_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_MOUSEMOVE) {
+        g_mouse_x = (short)LOWORD(l);
+        g_mouse_y = (short)HIWORD(l);
+    }
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
         if (w == VK_F1) {
             if (!(l & (1 << 30))) set_visible(!g_visible);
@@ -394,12 +408,133 @@ static void tab_system(void) {
     if (ImGui::Button("Save now")) save_ini();
 }
 
+// ---------------------------------------------------------------- Online
+
+static char g_join_code[64];
+static char g_reply_code[64], g_reply_msg[200];
+
+// Joining from inside the game: the online player is a separate window
+// (fireteam.exe --join <code>); this game closes.
+static void join_from_game(void) {
+    wchar_t exe[1100], cmd[1300];
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    swprintf(cmd, ARRAYSIZE(cmd), L"\"%ls\" --join %hs", exe, g_join_code);
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        status("Could not start the online player (error %lu)", GetLastError());
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (g_dirty) save_ini();
+    sdl_quit_game("joining an online game");
+}
+
+static void code_box(const char *code, float width = 22) {
+    ImGui::PushFont(nullptr);
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s", code);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * width);
+    ImGui::InputText("##code", buf, sizeof buf, ImGuiInputTextFlags_ReadOnly);
+    ImGui::PopFont();
+    ImGui::SameLine();
+    if (ImGui::Button("Copy")) {
+        ImGui::SetClipboardText(code);
+        status("Code copied");
+    }
+}
+
+static void tab_online_client(void) {
+    char detail[300];
+    client_state st = stream_client_state(detail, sizeof detail);
+    ImGui::SeparatorText("Join a game");
+    ImGui::TextWrapped("Enter the code from the player hosting the game. You play as player 2.");
+    bool busy = st == CLIENT_CONNECTING || st == CLIENT_CONNECTED;
+    if (busy) ImGui::BeginDisabled();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+    bool enter = ImGui::InputTextWithHint("##join", "XXXX-XXXX-XXXX-...", g_join_code, sizeof g_join_code,
+                                          ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsUppercase);
+    ImGui::SameLine();
+    if ((ImGui::Button("Join") || enter) && g_join_code[0]) {
+        stream_client_join(g_join_code);
+    }
+    if (busy) ImGui::EndDisabled();
+    if (busy) {
+        ImGui::SameLine();
+        if (ImGui::Button("Leave")) stream_client_leave();
+    }
+    if (detail[0]) ImGui::TextWrapped("%s", detail);
+    char reply[32];
+    if (stream_client_reply(reply, sizeof reply)) {
+        ImGui::TextUnformatted("Reply code for the host:");
+        code_box(reply, 12);
+    }
+    if (st == CLIENT_CONNECTED) ImGui::TextDisabled("F1 or Esc closes this menu. Aim with the mouse or a controller.");
+}
+
+static void tab_online(void) {
+    if (stream_client_mode()) { tab_online_client(); return; }
+    char code[64], detail[400];
+    host_state st = stream_host_state(code, sizeof code, detail, sizeof detail);
+    ImGui::SeparatorText("Host");
+    switch (st) {
+    case HOST_OFF:
+    case HOST_FAILED:
+        ImGui::TextWrapped("Play online with a friend: you host the game and get a code to send them. "
+                           "They join with it and play as player 2; they don't need the game files.");
+        if (st == HOST_FAILED) ImGui::TextWrapped("%s", detail);
+        if (ImGui::Button("Host an online game")) stream_host_start();
+        break;
+    case HOST_STARTING:
+        ImGui::TextWrapped("%s", detail);
+        break;
+    case HOST_WAITING:
+    case HOST_CONNECTED:
+        ImGui::TextUnformatted("Join code:");
+        code_box(code);
+        ImGui::TextWrapped("%s", detail);
+        if (st == HOST_WAITING) {
+            ImGui::TextUnformatted("Friend's reply code (if they can't connect):");
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
+            bool enter = ImGui::InputTextWithHint("##reply", "XXXX-XXXX-XXXX-XXXX", g_reply_code, sizeof g_reply_code,
+                                                  ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsUppercase);
+            ImGui::SameLine();
+            if ((ImGui::Button("Connect") || enter) && g_reply_code[0]) {
+                // on success the status line above says what is happening
+                if (stream_host_reply(g_reply_code, g_reply_msg, sizeof g_reply_msg)) g_reply_code[0] = g_reply_msg[0] = 0;
+            }
+            if (g_reply_msg[0]) ImGui::TextWrapped("%s", g_reply_msg);
+        } else {
+            g_reply_msg[0] = 0;
+        }
+        if (ImGui::Button("Stop hosting")) stream_host_stop();
+        break;
+    }
+    ImGui::SeparatorText("Join");
+    ImGui::TextWrapped("To join a friend's game instead, enter their code. This closes your game and opens the online player.");
+    if (st == HOST_WAITING || st == HOST_CONNECTED || st == HOST_STARTING) ImGui::BeginDisabled();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22);
+    bool enter = ImGui::InputTextWithHint("##join", "XXXX-XXXX-XXXX-...", g_join_code, sizeof g_join_code,
+                                          ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsUppercase);
+    ImGui::SameLine();
+    if ((ImGui::Button("Join") || enter) && g_join_code[0]) join_from_game();
+    if (st == HOST_WAITING || st == HOST_CONNECTED || st == HOST_STARTING) ImGui::EndDisabled();
+}
+
+extern "C" void overlay_hide(void) { set_visible(false); }
+
+extern "C" void overlay_show_online(void) {
+    g_force_tab = 4;
+    set_visible(true);
+}
+
 // ---------------------------------------------------------------- frame
 
 // "Quit game", right-aligned on the status line, asks before quitting;
 // unsaved fireteam.ini settings are written first.
 static void draw_quit(void) {
-    const char *label = "Quit game";
+    const char *label = stream_client_mode() ? "Quit" : "Quit game";
     float w = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2;
     ImGui::SameLine(ImGui::GetContentRegionMax().x - w);
     if (ImGui::Button(label)) ImGui::OpenPopup("Quit?");
@@ -410,6 +545,7 @@ static void draw_quit(void) {
         ImGui::Spacing();
         if (ImGui::Button("Quit", ImVec2(ImGui::GetFontSize() * 6, 0))) {
             if (g_dirty) save_ini();
+            if (stream_client_mode()) stream_client_leave();  // tell the host
             sdl_quit_game("Quit in the settings overlay");
         }
         ImGui::SameLine();
@@ -427,14 +563,18 @@ static void draw_settings(void) {
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(0.94f);
     bool open = true;
-    if (ImGui::Begin("Fireteam settings  (F1)", &open, ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin(stream_client_mode() ? "Raven Claw online  (F1)###settings" : "Fireteam settings  (F1)###settings", &open,
+                     ImGuiWindowFlags_NoCollapse)) {
         if (ImGui::BeginTabBar("tabs")) {
             ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
             if (ImGui::BeginTabItem("Display", nullptr, g_force_tab == 0 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_display(); ImGui::EndTabItem(); }
             if (ImGui::BeginTabItem("Controls", nullptr, g_force_tab == 1 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_controls(); ImGui::EndTabItem(); }
             else if (g_capture_ctl >= 0) g_capture_ctl = -1;
-            if (ImGui::BeginTabItem("Operator", nullptr, g_force_tab == 2 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_operator(); ImGui::EndTabItem(); }
-            if (ImGui::BeginTabItem("System", nullptr, g_force_tab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_system(); ImGui::EndTabItem(); }
+            if (!stream_client_mode()) {
+                if (ImGui::BeginTabItem("Operator", nullptr, g_force_tab == 2 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_operator(); ImGui::EndTabItem(); }
+                if (ImGui::BeginTabItem("System", nullptr, g_force_tab == 3 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_system(); ImGui::EndTabItem(); }
+            }
+            if (ImGui::BeginTabItem("Online", nullptr, g_force_tab == 4 ? ImGuiTabItemFlags_SetSelected : 0)) { tab_online(); ImGui::EndTabItem(); }
             ImGui::PopItemWidth();
             ImGui::EndTabBar();
             g_force_tab = -1;

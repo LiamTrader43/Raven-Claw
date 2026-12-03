@@ -15,6 +15,9 @@ void overlay_frame(void);
  * (from the off-screen buffer, vfb.c) under the overlay. */
 bool overlay_wants_pause(void);
 bool overlay_visible(void);
+void overlay_show_online(void);   /* open the menu on the Online tab */
+void overlay_hide(void);
+bool overlay_mouse_pos(int *x, int *y);  /* last mouse position in the window (client pixels) */
 
 #ifdef __cplusplus
 }

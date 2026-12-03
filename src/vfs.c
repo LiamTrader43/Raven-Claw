@@ -2,6 +2,7 @@
 #include "lx.h"
 #include <intrin.h>
 #include <bcrypt.h>
+#include "det.h"
 
 typedef struct { char *buf; size_t len, cap; } sbuf;
 static void sb_printf(sbuf *b, const char *fmt, ...) {
@@ -95,7 +96,8 @@ static void gen_boot_id(sbuf *b) {
     static char id[40];
     if (!id[0]) {
         uint8_t r[16];
-        BCryptGenRandom(NULL, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        if (g_det) det_random(r, sizeof r);
+        else BCryptGenRandom(NULL, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
         snprintf(id, sizeof id, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
                  r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
     }
@@ -125,6 +127,7 @@ bool vfs_is_random(const char *path) {
 }
 
 void vfs_random(void *buf, size_t n) {
+    if (g_det) { det_random(buf, n); return; }
     BCryptGenRandom(NULL, buf, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 }
 

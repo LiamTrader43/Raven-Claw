@@ -36,9 +36,14 @@ void log_msg(int level, const char *fmt, ...) {
 void fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    log_v(LOG_ERR, fmt, ap);
+    char msg[2048];
+    vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    log_msg(LOG_ERR, "%s", msg);
     if (g_log_file) fflush(g_log_file);
+    /* Started without a console window (fireteam-online.exe): say why
+     * instead of just disappearing. */
+    if (!GetConsoleWindow()) MessageBoxA(NULL, msg, "Raven Claw", MB_OK | MB_ICONERROR);
     TerminateProcess(GetCurrentProcess(), 3);
     for (;;) {}
 }

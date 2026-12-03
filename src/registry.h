@@ -13,6 +13,7 @@ typedef struct {
 void  registry_add(const char *name, void *addr);
 void  registry_add_table(const shim_entry *t, size_t n);
 void *registry_find(const char *name);
+const char *registry_name_of(void *addr);  /* reverse lookup, slow (debugging) */
 
 /* A per-name stub that logs "unimplemented: <name>" and terminates. */
 void *registry_trap(const char *name);
