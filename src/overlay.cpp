@@ -36,11 +36,14 @@ extern "C" {
 #include "sdl.h"
 #include "vfb.h"
 #include "stream.h"
+#include "wiimote.h"
 }
 
 #include <windows.h>
 #include <shobjidl.h>
 #include <GL/gl.h>
+#include <cmath>
+#include <cstring>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -74,10 +77,13 @@ static void save_ini(void) {
     status(ok ? "Saved to fireteam.ini" : "Could not write fireteam.ini");
 }
 
+static int g_wcal = -1, g_wcal_step;  // Wii Remote calibration: the remote; 0 = top-left target, 1 = bottom-right
+
 static void set_visible(bool v) {
     if (v == g_visible) return;
     g_visible = v;
     g_capture_ctl = -1;
+    g_wcal = -1;
     input_set_suspended(v);
     if (!v && g_dirty) save_ini();
 }
@@ -233,6 +239,103 @@ static void tab_display(void) {
 
 // ---------------------------------------------------------------- Controls
 
+// ---- Wii Remotes (wiimote.c): status and calibration, in the Controls tab ----
+
+static float g_wcal_pts[4];
+static uint16_t g_wm_prev[WIIMOTE_MAX];  // last frame's buttons, for presses
+
+static void wiimote_section(void) {
+    ImGui::SeparatorText("Wii Remotes");
+    if (ImGui::Checkbox("Use Wii Remotes as light guns", &g_cfg.wiimote)) {
+        g_dirty = true;
+        if (g_cfg.wiimote) wiimote_start();
+    }
+    if (!g_cfg.wiimote) return;
+    ImGui::TextWrapped("Pair a remote in Windows' Bluetooth settings (press 1 and 2 on it together to make it "
+                       "visible), or connect it through a Mayflash DolphinBar in mode 4, and put a sensor bar above "
+                       "or below the screen. The first remote is player 1's gun, the second player 2's. B fires, A "
+                       "reloads, the D-pad throws a grenade, + starts, - inserts a coin and Home opens this menu.");
+    for (int i = 0; i < WIIMOTE_MAX; i++) {
+        ImGui::PushID(i);
+        wiimote_info w;
+        bool c = wiimote_get(i, &w);
+        ImGui::Text("Player %d:", i + 1);
+        ImGui::SameLine();
+        if (!c) {
+            ImGui::TextDisabled("no remote connected");
+        } else {
+            char bat[24] = "";
+            if (w.battery >= 0) snprintf(bat, sizeof bat, ", battery %d%%", w.battery);
+            if (w.pointing)
+                ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1), "sees the sensor bar (%d light%s)", w.dots,
+                                   w.dots == 1 ? "" : "s");
+            else ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.4f, 1), "can't see the sensor bar");
+            ImGui::SameLine(0, 0);
+            ImGui::Text("%s, %s", bat, w.calibrated ? "calibrated" : "not calibrated");
+            ImGui::SameLine();
+            if (g_wcal == i) {
+                if (ImGui::SmallButton("Cancel")) g_wcal = -1;
+            } else {
+                if (g_wcal >= 0) ImGui::BeginDisabled();
+                if (ImGui::SmallButton("Calibrate")) { g_wcal = i; g_wcal_step = 0; }
+                if (w.calibrated) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Clear")) {
+                        g_cfg.wiimote_cal_have[i] = false;
+                        wiimote_set_calibration(i, nullptr);
+                        g_dirty = true;
+                    }
+                }
+                if (g_wcal >= 0) ImGui::EndDisabled();
+            }
+        }
+        ImGui::PopID();
+    }
+    if (g_wcal >= 0)
+        ImGui::TextWrapped("Player %d: aim at the %s target on the game's picture and press B.", g_wcal + 1,
+                           g_wcal_step == 0 ? "top-left" : "bottom-right");
+}
+
+// While calibrating: the target to aim at, and where the remote points now.
+static void wiimote_calibration_frame(void) {
+    if (g_wcal < 0) return;
+    wiimote_info w;
+    if (!wiimote_get(g_wcal, &w)) { g_wcal = -1; return; }
+    ImGuiIO &io = ImGui::GetIO();
+    int px, py, pw, ph;
+    vfb_rect((int)io.DisplaySize.x, (int)io.DisplaySize.y, &px, &py, &pw, &ph);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    float t = g_wcal_step == 0 ? 0.1f : 0.9f;
+    ImVec2 c(px + t * pw, py + t * ph);
+    float r = ImGui::GetFontSize() * 1.4f;
+    ImU32 col = IM_COL32(255, 150, 70, 255);
+    dl->AddCircle(c, r, col, 32, 3.0f);
+    dl->AddLine(ImVec2(c.x - r * 1.5f, c.y), ImVec2(c.x + r * 1.5f, c.y), col, 2.0f);
+    dl->AddLine(ImVec2(c.x, c.y - r * 1.5f), ImVec2(c.x, c.y + r * 1.5f), col, 2.0f);
+    if (w.pointing)  // the uncalibrated pointer: only a guide, the calibration makes it exact
+        dl->AddCircleFilled(ImVec2(px + w.raw_x * pw, py + w.raw_y * ph), r * 0.3f, IM_COL32(120, 200, 255, 220));
+    if ((w.buttons & WM_B) && !(g_wm_prev[g_wcal] & WM_B)) {
+        if (!w.pointing) {
+            status("Player %d's remote can't see the sensor bar", g_wcal + 1);
+            return;
+        }
+        g_wcal_pts[g_wcal_step * 2] = w.raw_x;
+        g_wcal_pts[g_wcal_step * 2 + 1] = w.raw_y;
+        if (++g_wcal_step < 2) return;
+        if (fabsf(g_wcal_pts[2] - g_wcal_pts[0]) < 0.05f || fabsf(g_wcal_pts[3] - g_wcal_pts[1]) < 0.05f) {
+            status("Those two aims were too close together: try again");
+            g_wcal_step = 0;
+            return;
+        }
+        memcpy(g_cfg.wiimote_cal[g_wcal], g_wcal_pts, sizeof g_wcal_pts);
+        g_cfg.wiimote_cal_have[g_wcal] = true;
+        wiimote_set_calibration(g_wcal, g_wcal_pts);
+        g_dirty = true;
+        status("Player %d's remote is calibrated", g_wcal + 1);
+        g_wcal = -1;
+    }
+}
+
 static void tab_controls(void) {
     if (g_capture_ctl >= 0) {
         int src = input_capture_poll();
@@ -301,6 +404,7 @@ static void tab_controls(void) {
         g_capture_ctl = -1;
         g_dirty = true;
     }
+    wiimote_section();
 }
 
 // ---------------------------------------------------------------- Operator
@@ -827,9 +931,18 @@ static void draw_resetting(void) {
 
 extern "C" void overlay_frame(void) {
     if (!g_ready) return;
+    // A Wii Remote's Home button opens and closes this menu (not while calibrating).
+    wiimote_info wm[WIIMOTE_MAX] = {};
+    for (int i = 0; i < WIIMOTE_MAX && g_cfg.wiimote; i++) {
+        wiimote_get(i, &wm[i]);
+        if ((wm[i].buttons & WM_HOME) && !(g_wm_prev[i] & WM_HOME) && g_wcal < 0) set_visible(!g_visible);
+    }
     bool hint = (int)(g_hint_until - GetTickCount()) > 0;
     bool resetting = !g_visible && vfb_frozen();
-    if (!g_visible && !hint && !resetting) return;
+    if (!g_visible && !hint && !resetting) {
+        for (int i = 0; i < WIIMOTE_MAX; i++) g_wm_prev[i] = wm[i].buttons;
+        return;
+    }
 
     ImGuiIO &io = ImGui::GetIO();
     io.MouseDrawCursor = g_visible && g_cfg.hidecursor;
@@ -839,6 +952,8 @@ extern "C" void overlay_frame(void) {
     if (g_visible) draw_settings();
     else if (resetting) draw_resetting();
     else draw_hint();
+    if (g_visible) wiimote_calibration_frame();
+    for (int i = 0; i < WIIMOTE_MAX; i++) g_wm_prev[i] = wm[i].buttons;
     ImGui::Render();
 
     // Draw into the window's back buffer whatever the game left bound.

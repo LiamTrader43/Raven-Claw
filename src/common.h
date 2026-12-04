@@ -61,6 +61,9 @@ typedef struct {
     bool    guncal;         /* apply the emulated guns' calibration (skip the calibration screen) */
     bool    skipfiletest;   /* skip the boot-time filesystem integrity test */
     bool    pausemenu;      /* the settings overlay pauses the game while open */
+    bool    wiimote;        /* use Wii Remotes as light guns (wiimote.c) */
+    float   wiimote_cal[2][4];    /* fireteam.ini wiimote1_cal=, wiimote2_cal=: pointer at the two targets */
+    bool    wiimote_cal_have[2];
     wchar_t ini_path[1100]; /* fireteam.ini that was read (and that the overlay saves) */
     int     nbinds;         /* fireteam.ini bind_<control>=... lines */
     char    bind_key[32][32];

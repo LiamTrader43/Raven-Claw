@@ -21,6 +21,7 @@
 #include "input.h"
 #include "det.h"
 #include "stream.h"
+#include "wiimote.h"
 #include <shellapi.h>
 #include <mmsystem.h>
 #include <intrin.h>
@@ -151,6 +152,12 @@ static void load_ini(const wchar_t *exe_dir) {
         else if (!_wcsicmp(k, L"guncal")) g_cfg.guncal = _wtoi(v) != 0;
         else if (!_wcsicmp(k, L"skipfiletest")) g_cfg.skipfiletest = _wtoi(v) != 0;
         else if (!_wcsicmp(k, L"pausemenu")) g_cfg.pausemenu = _wtoi(v) != 0;
+        else if (!_wcsicmp(k, L"wiimote")) g_cfg.wiimote = _wtoi(v) != 0;
+        else if (!_wcsicmp(k, L"wiimote1_cal") || !_wcsicmp(k, L"wiimote2_cal")) {
+            int r = k[7] - L'1';
+            float *c = g_cfg.wiimote_cal[r];
+            g_cfg.wiimote_cal_have[r] = swscanf(v, L"%f,%f,%f,%f", &c[0], &c[1], &c[2], &c[3]) == 4;
+        }
         else if (!_wcsnicmp(k, L"bind_", 5) && g_cfg.nbinds < 32) {
             char *ku = wide_to_utf8(k + 5), *vu = wide_to_utf8(v);
             snprintf(g_cfg.bind_key[g_cfg.nbinds], sizeof g_cfg.bind_key[0], "%s", ku);
@@ -190,7 +197,7 @@ bool config_save(const char *bind_lines) {
         {"width", g_cfg.width}, {"height", g_cfg.height}, {"hidecursor", g_cfg.hidecursor},
         {"lockmouse", g_cfg.lockmouse},
         {"guncal", g_cfg.guncal}, {"skipfiletest", g_cfg.skipfiletest},
-        {"pausemenu", g_cfg.pausemenu},
+        {"pausemenu", g_cfg.pausemenu}, {"wiimote", g_cfg.wiimote},
     };
     bool done[ARRAY_LEN(kv)] = {0};
 
@@ -215,6 +222,7 @@ bool config_save(const char *bind_lines) {
             while (n && (p[n - 1] == '\n' || p[n - 1] == '\r')) p[--n] = 0;
             if (bind_lines && !_strnicmp(skip_ws(p), "bind_", 5)) continue;
             if (key_is(p, "escquit")) continue;  /* removed setting: Esc no longer quits */
+            if (key_is(p, "wiimote1_cal") || key_is(p, "wiimote2_cal")) continue;  /* written below */
             bool replaced = false;
             for (size_t i = 0; i < ARRAY_LEN(kv); i++)
                 if (key_is(p, kv[i].key)) {
@@ -227,6 +235,11 @@ bool config_save(const char *bind_lines) {
     }
     for (size_t i = 0; i < ARRAY_LEN(kv); i++)
         if (!done[i]) EMIT("%s=%d\r\n", kv[i].key, kv[i].val);
+    for (int r = 0; r < 2; r++)
+        if (g_cfg.wiimote_cal_have[r]) {
+            const float *c = g_cfg.wiimote_cal[r];
+            EMIT("wiimote%d_cal=%.4f,%.4f,%.4f,%.4f\r\n", r + 1, c[0], c[1], c[2], c[3]);
+        }
     if (bind_lines) EMIT("%s", bind_lines);
 #undef EMIT
     wchar_t tmp[1200];
@@ -305,6 +318,8 @@ static void usage(void) {
             "  --root    the game folder: the one containing pm\\g7\\halo (Halo: Fireteam Raven v3.11)\n"
             "  --tplibs  TeknoParrot's ElfLdr2\\x64\\libs (Linux libstdc++/libgcc_s, FMOD DLLs)\n"
             "  --log     0 errors .. 4 trace (default 2)\n"
+            "  --join [code]        open the online player (to join a friend's game)\n"
+            "  --wiimote-selftest   check the Wii Remote aiming maths (no remote needed)\n"
             "Settings can also go in fireteam.ini next to the exe (root=, tplibs=, loglevel=).\n");
 }
 
@@ -332,6 +347,7 @@ static void parse_config(void) {
     g_cfg.pausemenu = true;
     g_cfg.hidecursor = true;
     g_cfg.lockmouse = true;
+    g_cfg.wiimote = true;
     load_ini(exe);
     det_init();
 
@@ -493,6 +509,7 @@ static int run_client(void) {
 
 int main(void) {
     SetConsoleOutputCP(CP_UTF8);
+    if (wcsstr(GetCommandLineW(), L"--wiimote-selftest")) return wiimote_selftest();
     parse_config_args_only();
     if (g_join) {
         parse_config();

@@ -28,6 +28,7 @@
 #include "sdl.h"
 #include "det.h"
 #include "stream.h"
+#include "wiimote.h"
 #include "overlay.h"
 #include "vfb.h"
 #include <windows.h>
@@ -395,6 +396,29 @@ static SYSV int rio2_init(void) {
 }
 static SYSV int rio2_quit(void) { return 0; }
 
+/* Wii Remotes (wiimote.c): the first is player 1's gun, the second player 2's.
+ * B (the trigger underneath) fires, A reloads, the D-pad throws a grenade,
+ * + starts and - inserts a coin. */
+static void wiimote_begin(void) {
+    if (!g_cfg.wiimote) return;
+    for (int r = 0; r < WIIMOTE_MAX; r++) wiimote_set_calibration(r, g_cfg.wiimote_cal_have[r] ? g_cfg.wiimote_cal[r] : NULL);
+    wiimote_start();
+}
+
+static bool wiimote_down(int c, const wiimote_info wm[WIIMOTE_MAX]) {
+    int p = c == C_TRIG1 || c == C_RELOAD1 || c == C_GREN1 || c == C_START1 || c == C_COIN1 ? 0
+          : c == C_TRIG2 || c == C_RELOAD2 || c == C_GREN2 || c == C_START2 || c == C_COIN2 ? 1 : -1;
+    if (p < 0) return false;
+    uint16_t b = wm[p].buttons;
+    switch (c) {
+    case C_TRIG1: case C_TRIG2: return b & WM_B;
+    case C_RELOAD1: case C_RELOAD2: return b & WM_A;
+    case C_GREN1: case C_GREN2: return b & WM_DPAD;
+    case C_START1: case C_START2: return b & WM_PLUS;
+    default: return b & WM_MINUS;  /* coin */
+    }
+}
+
 /* The guest's buttons are player 2's. */
 static bool remote_down(int c, uint32_t b) {
     switch (c) {
@@ -427,22 +451,30 @@ static SYSV int rio2_update(int ms) {
     float rx = 0.5f, ry = 0.5f;
     uint32_t rb = 0;
     bool remote = !g_det && stream_remote_input(&rx, &ry, &rb);
+    wiimote_info wm[WIIMOTE_MAX] = {0};
+    if (!g_det && g_cfg.wiimote)
+        for (int r = 0; r < WIIMOTE_MAX; r++) wiimote_get(r, &wm[r]);
+    if (remote) wm[1] = (wiimote_info){0};  /* an online guest is player 2 */
 
     bool changed = false;
     for (int c = 0; c < C_COUNT; c++) {
         bool down = g_script_held[c] || (!g_det && pulse_down(c, now));
         for (int i = 0; i < MAX_BIND && !down && !g_suspended && !g_det; i++) down = source_down(g_bind[c][i], keys, nkeys, mouse);
+        if (!down && !g_suspended) down = wiimote_down(c, wm);
         if (!down && remote) down = remote_down(c, rb);
         uint32_t *slot = slot_of(k_ctl_slot[c][0], k_ctl_slot[c][1]);
         switch_update((switch_item *)(slot + 2), down, (uint32_t)ms, now, &changed);
     }
 
-    /* Guns as 0..1023 readings: P1 from the mouse, P2 from a pad (or the script). */
+    /* Guns as 0..1023 readings: P1 from the mouse, P2 from a pad (or the
+     * script); a Wii Remote that has aimed takes over its player's gun. */
     float gx[2], gy[2];
     gx[0] = (float)mx / (float)(ww > 0 ? ww : 1);
     gy[0] = (float)my / (float)(wh > 0 ? wh : 1);
+    if (wm[0].aim_valid) { gx[0] = wm[0].x; gy[0] = wm[0].y; }
     if (g_det) gx[1] = gy[1] = 0.5f;
     else if (remote) { gx[1] = rx; gy[1] = ry; }
+    else if (wm[1].aim_valid) { gx[1] = wm[1].x; gy[1] = wm[1].y; }
     else pad_cursor((float)ms, &gx[1], &gy[1]);
     if (g_suspended) return changed ? 1 : 0;  /* guns keep their last position */
     axis_set_fn set = (axis_set_fn)AXIS_SET;
@@ -512,6 +544,7 @@ void input_debug_dump(void) {
 void input_client_init(void) {
     bind_defaults();
     bind_from_config();
+    wiimote_begin();
 }
 
 /* Player 1's and player 2's bindings both work on the guest's PC. */
@@ -530,12 +563,23 @@ uint32_t input_client_buttons(void) {
         for (int i = 0; i < MAX_BIND; i++)
             if (source_down(g_bind[map[k].c1][i], keys, nkeys, mouse) || source_down(g_bind[map[k].c2][i], keys, nkeys, mouse))
                 b |= map[k].bit;
+    /* the guest's first Wii Remote is their gun */
+    wiimote_info wm[WIIMOTE_MAX] = {0};
+    if (g_cfg.wiimote) wiimote_get(0, &wm[0]);
+    for (size_t k = 0; k < ARRAY_LEN(map); k++)
+        if (wiimote_down(map[k].c1, wm)) b |= map[k].bit;
     return b;
 }
 
 /* Aim: the mouse over the picture, or the first controller's sticks once
  * they have been moved (until the mouse moves again). */
 void input_client_aim(float ms, float *x, float *y) {
+    wiimote_info wm;
+    if (g_cfg.wiimote && wiimote_get(0, &wm) && wm.aim_valid) {  /* the guest's Wii Remote */
+        *x = wm.x < 0 ? 0 : wm.x > 1 ? 1 : wm.x;
+        *y = wm.y < 0 ? 0 : wm.y > 1 ? 1 : wm.y;
+        return;
+    }
     static float px = 0.5f, py = 0.5f;  /* the pad cursor's last position */
     static int last_mx = -1, last_my = -1;
     static bool use_pad;
@@ -567,6 +611,7 @@ void input_install(void) {
     bind_defaults();
     bind_from_config();
     script_parse();
+    wiimote_begin();
     /* Swap in the emulated RIO2 module. */
     uint64_t *mod = (uint64_t *)RIO2_MODULE;
     if ((uint32_t)mod[0] != 4 || mod[3] != 0x6208e0) fatal("unexpected RIO2 module entry at %#llx", RIO2_MODULE);

@@ -26,6 +26,11 @@ a Windows program (`fireteam.exe`) that loads the game's Linux executable into i
 supplies every Linux library call the game makes (libc, threads, sockets, files, OpenGL, SDL,
 FMOD, ...) as a function built on Win32. Nothing is emulated or translated at the instruction level.
 
+In other words, Raven Claw is a compatibility layer, like Proton or Wine but in reverse and built for
+one game. Proton runs Windows games on Linux by providing the Windows API on top of Linux; Raven
+Claw runs this Linux arcade game on Windows by providing what it expects from Linux, and from the
+cabinet's hardware, on top of Windows.
+
 On top of running the game, it adds what a PC needs: mouse and controller input in place of the
 cabinet's guns, a resizable window or fullscreen at any resolution, an in-game settings menu, and
 online play with a friend.
@@ -233,6 +238,37 @@ bind_coin1=Left Shift, 5
 bind_reload1=mouse3, R
 ```
 
+### Wii Remotes
+
+A Wii Remote (or Wii Remote Plus) with a sensor bar works as a light gun. The first remote is player
+1's gun, the second player 2's; their lights show which.
+
+> [!WARNING]
+> Wii Remote support is new and hasn't been tried with a real remote yet. Please open an issue with
+> `fireteam.log` if yours doesn't connect or aim right.
+
+1. Connect the remote: pair it in Windows' Bluetooth settings (press **1** and **2** on it together
+   to make it visible), or use a Mayflash DolphinBar in mode 4. Raven Claw finds it within a few
+   seconds, and keeps looking while it runs.
+2. Put a sensor bar above or below the screen. Any Wii sensor bar works, including the DolphinBar's
+   built-in one or a USB-powered one.
+3. Calibrate: in the F1 menu's **Controls** tab, under **Wii Remotes**, click **Calibrate** next to
+   the player, aim at the target that appears near the top-left of the picture and press **B**, then
+   at the bottom-right one. The calibration is saved in `fireteam.ini`.
+
+| Wii Remote | Does |
+|---|---|
+| point at the screen | aims |
+| B (the trigger underneath) | fires |
+| A | reloads |
+| D-pad | throws a grenade |
+| + | start |
+| − | inserts a coin |
+| Home | opens and closes the F1 menu |
+
+A remote takes over its player's gun as soon as it sees the sensor bar; the mouse, keyboard and
+controller keep working alongside it. In online play, the guest's first remote is their gun.
+
 ## The F1 menu
 
 Press **F1** in the game to open the settings menu; F1 or Esc closes it. The game pauses while the
@@ -365,6 +401,8 @@ otherwise Windows' software encoder does.
 | `hidecursor` | `1` | hide the Windows cursor over the game (the game draws its own crosshairs) |
 | `lockmouse` | `1` | keep the mouse on the game's picture while the window has focus |
 | `pausemenu` | `1` | pause the game while the F1 menu is open |
+| `wiimote` | `1` | use Wii Remotes as light guns (see [Wii Remotes](#wii-remotes)) |
+| `wiimote1_cal`, `wiimote2_cal` | | a remote's calibration, written by the F1 menu's **Calibrate** |
 | `guncal` | `1` | apply the emulated guns' calibration and skip the calibration screen; `0` = calibrate in the game |
 | `skipfiletest` | `1` | skip the boot-time filesystem integrity test, which always fails on a dump |
 | `bind_<control>` | see [Controls](#controls) | replace a control's inputs |
@@ -513,6 +551,7 @@ src/netplay.c     online play transport: UDP, UPnP port forwarding, STUN, join a
 src/stream_host.cpp    online play, host: frame capture, encoding, sending, player 2 input
 src/stream_client.cpp  online play, guest: the --join window, decoding, sound, input
 src/mfcodec.cpp   H.264 encoder and decoder (Media Foundation)
+src/wiimote.c     Wii Remotes as light guns: HID, the IR camera, aiming, calibration, self-test
 src/det.c         deterministic test mode (research for lockstep play, see below)
 src/fmt.c         printf/scanf engines over a System V va_list
 src/vfs.c         generated /proc, /sys and /dev files
@@ -556,6 +595,9 @@ third_party/imgui Dear ImGui 1.93.1 (core, OpenGL3 and Win32 backends)
   could each run the game in lockstep; so far they can't: video playback and per-frame time
   budgets make even two runs on one PC drift apart.
 - `FIRETEAM_INPUTPROBE=1` logs each input ID the game polls and dumps its input mapping table.
+- `fireteam.exe --wiimote-selftest` checks the Wii Remote code without a remote: turning IR dots
+  into an aim (with the remote rolled, a stray reflection, one light out of view), calibration,
+  and reading buttons and the battery level from input reports.
 - `FIRETEAM_OVERLAY_TAB=<0-5>` opens the F1 menu at startup on that tab (0 Display, 1 Controls,
   2 Operator, 3 System, 4 Online, 5 Paths).
 - `FIRETEAM_ADJDUMP=1` logs every operator setting with its range 40 s in.
