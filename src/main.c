@@ -22,6 +22,7 @@
 #include "det.h"
 #include "stream.h"
 #include "wiimote.h"
+#include "shim/lxthread.h"
 #include <shellapi.h>
 #include <mmsystem.h>
 #include <intrin.h>
@@ -414,10 +415,22 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep) {
              (unsigned long long)ep->ExceptionRecord->ExceptionInformation[1], where);
     else
         LOGE("CRASH: exception %#lx at %s", code, where);
+    LOGE("  thread %lu", lx_gettid());
     LOGE("  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx", c->Rax, c->Rbx, c->Rcx, c->Rdx);
     LOGE("  rsi=%016llx rdi=%016llx rbp=%016llx rsp=%016llx", c->Rsi, c->Rdi, c->Rbp, c->Rsp);
     LOGE("  r8 =%016llx r9 =%016llx r10=%016llx r11=%016llx", c->R8, c->R9, c->R10, c->R11);
     LOGE("  r12=%016llx r13=%016llx r14=%016llx r15=%016llx", c->R12, c->R13, c->R14, c->R15);
+    /* what kind of memory the registers point at */
+    const struct { const char *n; DWORD64 v; } regs[] = {{"rax", c->Rax}, {"rbx", c->Rbx}, {"rcx", c->Rcx}, {"rdx", c->Rdx},
+        {"rsi", c->Rsi}, {"rdi", c->Rdi}, {"rbp", c->Rbp}, {"r12", c->R12}, {"r13", c->R13}, {"r14", c->R14}, {"r15", c->R15}};
+    for (size_t i = 0; i < ARRAY_LEN(regs); i++) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (regs[i].v < 0x10000 || !VirtualQuery((void *)regs[i].v, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) continue;
+        char mod[MAX_PATH] = "";
+        GetModuleFileNameA((HMODULE)mbi.AllocationBase, mod, sizeof mod);
+        LOGE("  %s -> %s alloc %p size %#zx%s%s", regs[i].n, mbi.Type == MEM_IMAGE ? "image" : mbi.Type == MEM_MAPPED ? "mapped" : "private",
+             mbi.AllocationBase, mbi.RegionSize, mod[0] ? " " : "", mod);
+    }
     /* No frame pointers in the game: list return-address-looking stack values. */
     uint64_t *sp = (uint64_t *)c->Rsp;
     int shown = 0;
@@ -544,14 +557,14 @@ int main(void) {
      * grows on demand (the Windows default) faults on large frames. */
     HANDLE t = CreateThread(NULL, 64u << 20, game_thread, game, 0, NULL);
     if (!t) fatal("could not create the game thread");
-    WaitForSingleObject(t, INFINITE);
-    DWORD rc = 0;
-    GetExitCodeThread(t, &rc);
-    return (int)rc;
+    /* The game ends the process itself (exit()). Its thread isn't waited on:
+     * loading a checkpoint replaces it with another Windows thread. */
+    for (;;) Sleep(INFINITE);
 }
 
 static DWORD WINAPI game_thread(void *arg) {
     elf_module *game = arg;
+    lx_thread_register_main();
     det_main_thread();
 
     /* Shims. */

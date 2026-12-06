@@ -30,7 +30,7 @@ static SYSV int sh_strcasecmp(const char *a, const char *b) { return _stricmp(a,
 static SYSV int sh_strncasecmp(const char *a, const char *b, size_t n) { return _strnicmp(a, b, n); }
 static SYSV char *sh_strdup(const char *s) {
     size_t n = strlen(s) + 1;
-    char *d = _aligned_malloc(n, 16);
+    char *d = gh_malloc(n);
     memcpy(d, s, n);
     return d;
 }
@@ -259,11 +259,11 @@ static int enc_id(const char *e) {
 static SYSV void *sh_iconv_open(const char *to, const char *from) {
     int t = enc_id(to), f = enc_id(from);
     if (t < 0 || f < 0) { LOGW("iconv_open(%s <- %s) unsupported", to, from); lx_errno = LX_EINVAL; return (void *)-1; }
-    iconv_state *s = malloc(sizeof *s);
+    iconv_state *s = gh_malloc(sizeof *s);  /* game heap: checkpoints restore it */
     s->from = f; s->to = t;
     return s;
 }
-static SYSV int sh_iconv_close(void *cd) { free(cd); return 0; }
+static SYSV int sh_iconv_close(void *cd) { gh_free(cd); return 0; }
 static SYSV size_t sh_iconv(iconv_state *cd, char **in, size_t *inleft, char **out, size_t *outleft) {
     if (!in || !*in) return 0;
     size_t count = 0;

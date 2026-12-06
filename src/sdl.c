@@ -25,6 +25,7 @@
 #include "vfb.h"
 #include "det.h"
 #include "stream.h"
+#include "snapshot.h"
 #include <windows.h>
 
 #define SDL_INIT_VIDEO 0x20u
@@ -55,6 +56,7 @@ static struct {
     void (*GetWindowSize)(void *, int *, int *);
     int (*GL_SetAttribute)(int, int);
     void *(*GL_CreateContext)(void *);
+    int (*GL_MakeCurrent)(void *, void *);
     void *(*CreateWin)(const char *, int, int, int, int, uint32_t);
     int (*GL_SetSwapInterval)(int);
     void (*GL_SwapWindow)(void *);
@@ -86,7 +88,7 @@ static struct {
     void (*PauseAudioDevice)(uint32_t, int);
 } S;
 
-static void *g_window;
+static void *g_window, *g_gl_ctx;
 static int g_game_w, g_game_h;  /* the size the game created its window at */
 /* The picture is scaled into the window: the game's off-screen buffer, or
  * the streaming client's video. The window can then take any size. */
@@ -158,6 +160,7 @@ void sdl_bridge_load(void) {
     BIND(Quit, "SDL_Quit");
     BIND(GetError, "SDL_GetError");
     BIND(GetVersion, "SDL_GetVersion");
+    BIND(GL_MakeCurrent, "SDL_GL_MakeCurrent");
     BIND(SetHint, "SDL_SetHint");
     BIND(IsGameController, "SDL_IsGameController");
     BIND(GameControllerOpen, "SDL_GameControllerOpen");
@@ -475,6 +478,15 @@ void sdl_quit_game(const char *why) {
 /* Reset to title: the game's operator menu in and out (input_reset_to_title),
  * behind a still of the current picture for the ~6 s that takes, so neither
  * this player nor an online one sees the menu. Game thread (GL calls). */
+/* Checkpoints: a load replaces the game thread, so the GL context is let go
+ * of first and taken by whichever thread carries on. */
+void sdl_gl_release(void) {
+    if (g_window) S.GL_MakeCurrent(g_window, NULL);
+}
+void sdl_gl_acquire(void) {
+    if (g_window && g_gl_ctx && S.GL_MakeCurrent(g_window, g_gl_ctx)) LOGE("SDL_GL_MakeCurrent failed: %s", S.GetError());
+}
+
 void sdl_reset_to_title(void) {
     vfb_freeze(6000);
     input_reset_to_title();
@@ -538,6 +550,7 @@ static SYSV void *sh_SDL_GL_CreateContext(void *win) {
         LOGE("SDL_GL_CreateContext failed: %s", S.GetError());
         return NULL;
     }
+    g_gl_ctx = ctx;
     const char *(WINAPI *get_string)(unsigned) = (void *)GetProcAddress(GetModuleHandleW(L"opengl32.dll"), "glGetString");
     if (get_string)
         LOGI("OpenGL: %s / %s / %s", get_string(0x1F00), get_string(0x1F01), get_string(0x1F02));
@@ -806,6 +819,22 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
         reset_at = 0;
         sdl_reset_to_title();
     }
+    /* FIRETEAM_TESTSNAP=<s>:save,<s>:load,...: checkpoints at those times */
+    static char snap_plan[256];
+    static int snap_pos = -1;
+    if (snap_pos < 0) {
+        snap_pos = 0;
+        if (!GetEnvironmentVariableA("FIRETEAM_TESTSNAP", snap_plan, sizeof snap_plan)) snap_plan[0] = 0;
+    }
+    if (snap_plan[snap_pos]) {
+        int sec = atoi(snap_plan + snap_pos);
+        if (now - first_tick > (DWORD)sec * 1000) {
+            const char *c = strchr(snap_plan + snap_pos, ':');
+            if (c) snapshot_request(c[1] == 's' ? SNAP_SAVE : SNAP_LOAD);
+            const char *nx = strchr(snap_plan + snap_pos, ',');
+            snap_pos = nx ? (int)(nx - snap_plan) + 1 : (int)strlen(snap_plan);
+        }
+    }
     if (now - last_log >= 10000) {
         LOGD("frame %llu", (unsigned long long)frames);
         last_log = now;
@@ -813,6 +842,7 @@ static SYSV void sh_SDL_GL_SwapWindow(void *w) {
     debug_shot(w);
     S.GL_SwapWindow(w);
     frame_limit(g_cfg.fpscap);
+    snapshot_frame();  /* F5 / F9: checkpoints, between frames */
     if (hold) hold_while_paused(w);
 }
 /* The game draws its own crosshairs; hidecursor=1 (default) keeps the

@@ -37,6 +37,7 @@ extern "C" {
 #include "vfb.h"
 #include "stream.h"
 #include "wiimote.h"
+#include "snapshot.h"
 }
 
 #include <windows.h>
@@ -107,6 +108,11 @@ static LRESULT CALLBACK overlay_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (!(l & (1 << 30))) set_visible(!g_visible);
             return 0;
         }
+        // Checkpoints: F5 saves, F9 loads (snapshot.c), not while this menu is open.
+        if ((w == VK_F5 || w == VK_F9) && !stream_client_mode()) {
+            if (!g_visible && !(l & (1 << 30))) snapshot_request(w == VK_F5 ? SNAP_SAVE : SNAP_LOAD);
+            return 0;
+        }
         if (g_visible && w == VK_ESCAPE) {
             if (g_capture_ctl >= 0) g_capture_ctl = -1;
             else set_visible(false);
@@ -114,6 +120,7 @@ static LRESULT CALLBACK overlay_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
     }
     if ((m == WM_KEYUP || m == WM_SYSKEYUP) && (w == VK_F1 || (g_visible && w == VK_ESCAPE))) return 0;
+    if ((m == WM_KEYUP || m == WM_SYSKEYUP) && (w == VK_F5 || w == VK_F9) && !stream_client_mode()) return 0;
     if (g_visible && ImGui_ImplWin32_WndProcHandler(h, m, w, l)) return 1;
     return CallWindowProcW(g_prev_proc, h, m, w, l);
 }
@@ -929,6 +936,18 @@ static void draw_resetting(void) {
     ImGui::End();
 }
 
+// A checkpoint's result, for a few seconds at the top of the picture.
+static void draw_checkpoint(const char *msg) {
+    ImGuiIO &io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, ImGui::GetFontSize() * 2), ImGuiCond_Always, ImVec2(0.5f, 0));
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    ImGui::Begin("checkpoint", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::TextUnformatted(msg);
+    ImGui::End();
+}
+
 extern "C" void overlay_frame(void) {
     if (!g_ready) return;
     // A Wii Remote's Home button opens and closes this menu (not while calibrating).
@@ -939,7 +958,10 @@ extern "C" void overlay_frame(void) {
     }
     bool hint = (int)(g_hint_until - GetTickCount()) > 0;
     bool resetting = !g_visible && vfb_frozen();
-    if (!g_visible && !hint && !resetting) {
+    unsigned msg_age = 0;
+    const char *msg = snapshot_message(&msg_age);
+    bool checkpoint = !g_visible && msg && msg_age < 2500;
+    if (!g_visible && !hint && !resetting && !checkpoint) {
         for (int i = 0; i < WIIMOTE_MAX; i++) g_wm_prev[i] = wm[i].buttons;
         return;
     }
@@ -951,7 +973,8 @@ extern "C" void overlay_frame(void) {
     ImGui::NewFrame();
     if (g_visible) draw_settings();
     else if (resetting) draw_resetting();
-    else draw_hint();
+    else if (hint) draw_hint();
+    if (checkpoint) draw_checkpoint(msg);
     if (g_visible) wiimote_calibration_frame();
     for (int i = 0; i < WIIMOTE_MAX; i++) g_wm_prev[i] = wm[i].buttons;
     ImGui::Render();

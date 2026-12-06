@@ -2,6 +2,7 @@
  * opaque to the game since every stdio entry point goes through here. */
 #include "lx.h"
 #include "registry.h"
+#include "../snapshot.h"
 #include <io.h>
 #include <fcntl.h>
 #include <share.h>
@@ -21,6 +22,66 @@ static void lx_mode(const char *in, wchar_t *out, size_t n) {
     out[k] = 0;
 }
 
+/* ---- checkpoints: open streams ----
+ * A checkpoint records where each open stream is; a load puts them back
+ * there. A stream that was open at the last save stays open when the game
+ * closes it (a load may bring back the game's use of it); streams opened
+ * after the save are closed by a load (the game no longer knows them). */
+typedef struct { FILE *f; bool closed, in_save; int64_t pos; char *path; } lx_stream;
+static lx_stream *g_streams;
+static size_t g_nstreams, g_capstreams;
+static SRWLOCK g_stream_lock = SRWLOCK_INIT;
+
+static FILE *stream_add_path(FILE *f, const char *path);
+static FILE *stream_add(FILE *f) { return stream_add_path(f, "?"); }
+static FILE *stream_add_path(FILE *f, const char *path) {
+    if (!f) return f;
+    AcquireSRWLockExclusive(&g_stream_lock);
+    if (g_nstreams == g_capstreams) {
+        g_capstreams = g_capstreams ? g_capstreams * 2 : 64;
+        g_streams = realloc(g_streams, g_capstreams * sizeof *g_streams);
+    }
+    g_streams[g_nstreams++] = (lx_stream){f, false, false, 0, _strdup(path)};
+    ReleaseSRWLockExclusive(&g_stream_lock);
+    return f;
+}
+/* the save (game threads stopped): where each open stream is */
+void stdio_snapshot_save(void) {
+    for (size_t i = 0; i < g_nstreams; i++) {
+        lx_stream *s = &g_streams[i];
+        s->in_save = !s->closed;
+        if (s->in_save) s->pos = _ftelli64_nolock(s->f);
+    }
+    for (size_t i = 0; i < g_nstreams; i++)
+        LOGD("checkpoint: stream %p %s%s at %lld (%s)", (void *)g_streams[i].f, g_streams[i].closed ? "closed " : "",
+             g_streams[i].in_save ? "saved" : "not saved", (long long)g_streams[i].pos, g_streams[i].path);
+}
+/* after the save (game thread): streams the game closed before it can go */
+void stdio_snapshot_saved(void) {
+    AcquireSRWLockExclusive(&g_stream_lock);
+    size_t k = 0;
+    for (size_t i = 0; i < g_nstreams; i++) {
+        if (g_streams[i].closed) { fclose(g_streams[i].f); continue; }
+        g_streams[k++] = g_streams[i];
+    }
+    g_nstreams = k;
+    ReleaseSRWLockExclusive(&g_stream_lock);
+}
+/* the load (game threads stopped): back to where they were */
+void stdio_snapshot_load(void) {
+    size_t k = 0;
+    for (size_t i = 0; i < g_nstreams; i++) {
+        lx_stream *s = &g_streams[i];
+        if (!s->in_save) { LOGD("checkpoint: closing stream %p (%s)", (void *)s->f, s->path); _fclose_nolock(s->f); continue; }
+        int64_t was = _ftelli64_nolock(s->f);
+        s->closed = false;
+        int r = _fseeki64_nolock(s->f, s->pos, SEEK_SET);
+        LOGD("checkpoint: stream %p back from %lld to %lld = %d (%s)", (void *)s->f, (long long)was, (long long)s->pos, r, s->path);
+        g_streams[k++] = *s;
+    }
+    g_nstreams = k;
+}
+
 static SYSV FILE *sh_fopen(const char *path, const char *mode) {
     wchar_t *w = lx_path(path);
     if (!w) {
@@ -29,7 +90,7 @@ static SYSV FILE *sh_fopen(const char *path, const char *mode) {
             int crt = _open_osfhandle((intptr_t)vh, _O_BINARY | _O_RDONLY);
             FILE *vf = crt >= 0 ? _fdopen(crt, "rb") : NULL;
             LOGD("fopen(%s) -> %p (synthesised)", path, (void *)vf);
-            return vf;
+            return stream_add(vf);
         }
         LOGD("fopen(%s, %s): no Windows equivalent", path, mode);
         lx_errno = LX_ENOENT;
@@ -41,7 +102,7 @@ static SYSV FILE *sh_fopen(const char *path, const char *mode) {
     if (!f) lx_errno = lx_errno_from_crt(errno);
     LOGD("fopen(%s, %s) -> %p", path, mode, (void *)f);
     free(w);
-    return f;
+    return stream_add_path(f, path);
 }
 
 static SYSV FILE *sh_fdopen(int fd, const char *mode) {
@@ -56,11 +117,25 @@ static SYSV FILE *sh_fdopen(int fd, const char *mode) {
     if (crt < 0) { CloseHandle(dup); lx_errno = LX_EBADF; return NULL; }
     char m[8];
     snprintf(m, sizeof m, "%sb", mode[0] == 'r' ? (mode[1] == '+' ? "r+" : "r") : mode[0] == 'a' ? "a" : "w");
-    return _fdopen(crt, m);
+    return stream_add(_fdopen(crt, m));
 }
 
 static SYSV int sh_fclose(FILE *f) {
     if (f == g_lx_stdout || f == g_lx_stderr || f == g_lx_stdin) return 0;
+    AcquireSRWLockExclusive(&g_stream_lock);
+    for (size_t i = 0; i < g_nstreams; i++) {
+        lx_stream *s = &g_streams[i];
+        if (s->f != f || s->closed) continue;
+        if (snapshot_exists() && s->in_save) {  /* the checkpoint may still use it */
+            s->closed = true;
+            ReleaseSRWLockExclusive(&g_stream_lock);
+            fflush(f);
+            return 0;
+        }
+        *s = g_streams[--g_nstreams];
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_stream_lock);
     return fclose(f);
 }
 static SYSV size_t sh_fread(void *p, size_t sz, size_t n, FILE *f) { return fread(p, sz, n, f); }
@@ -94,11 +169,11 @@ static SYSV int sh_setvbuf(FILE *f, char *buf, int mode, size_t size) {
 }
 
 static SYSV lx_ssize_t sh_getline(char **line, size_t *n, FILE *f) {
-    if (!*line || !*n) { *n = 128; *line = _aligned_realloc(*line, *n, 16); }
+    if (!*line || !*n) { *n = 128; *line = gh_realloc(*line, *n); }
     size_t len = 0;
     int c;
     while ((c = fgetc(f)) != EOF) {
-        if (len + 2 > *n) { *n *= 2; *line = _aligned_realloc(*line, *n, 16); }
+        if (len + 2 > *n) { *n *= 2; *line = gh_realloc(*line, *n); }
         (*line)[len++] = (char)c;
         if (c == '\n') break;
     }
@@ -204,7 +279,7 @@ __attribute__((used)) static SYSV int asprintf_chk_impl(sysv_va *ap) {
     const char *fmt = va_ptr(ap);
     char *r = fmt_vasprintf(fmt, ap);
     size_t n = strlen(r) + 1;
-    *out = _aligned_malloc(n, 16);  /* caller frees with our free() */
+    *out = gh_malloc(n);  /* caller frees with our free() */
     memcpy(*out, r, n);
     free(r);
     return (int)(n - 1);

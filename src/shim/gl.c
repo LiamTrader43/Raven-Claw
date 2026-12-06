@@ -9,6 +9,7 @@
 #include "lx.h"
 #include "registry.h"
 #include "../vfb.h"
+#include "../snapshot.h"
 #include <windows.h>
 #include <GL/gl.h>
 
@@ -36,7 +37,6 @@ GLV(glFrontFace, (GLenum m), (m))
 GLV(glOrtho, (GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdouble f), (l, r, b, t, n, f))
 GLV(glTranslatef, (GLfloat x, GLfloat y, GLfloat z), (x, y, z))
 GLV(glPointSize, (GLfloat s), (s))
-GLV(glGenTextures, (GLsizei n, GLuint *t), (n, t))
 GLV(glPolygonMode, (GLenum f, GLenum m), (f, m))
 GLV(glTexParameteriv, (GLenum t, GLenum p, const GLint *v), (t, p, v))
 GLV(glViewport, (GLint x, GLint y, GLsizei w, GLsizei h), (x, y, w, h))
@@ -65,7 +65,6 @@ GLV(glCopyTexSubImage2D, (GLenum t, GLint l, GLint xo, GLint yo, GLint x, GLint 
 GLV(glLightModeli, (GLenum p, GLint v), (p, v))
 GLV(glPixelStorei, (GLenum p, GLint v), (p, v))
 GLV(glTexCoordPointer, (GLint s, GLenum t, GLsizei st, const void *p), (s, t, st, p))
-GLV(glDeleteTextures, (GLsizei n, const GLuint *t), (n, t))
 GLW(GLenum, glGetError, (void), ())
 GLV(glTexImage2D, (GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty, const void *p), (t, l, i, w, h, b, f, ty, p))
 GLV(glBlendFunc, (GLenum s, GLenum d), (s, d))
@@ -228,13 +227,13 @@ static const shim_entry k_gl[] = {
     SHIM(glClearDepth), SHIM(glIsTexture), SHIM(glMatrixMode), SHIM(glHint), SHIM(glClearColor), SHIM(glLineWidth),
     SHIM(glTexEnvi), SHIM(glDepthRange), SHIM(glFlush), SHIM(glVertexPointer), SHIM(glTexImage1D), SHIM(glDepthFunc),
     SHIM(glDrawElements), SHIM(glDisableClientState), SHIM(glLoadIdentity), SHIM(glColorMask), SHIM(glColor3f),
-    SHIM(glFrontFace), SHIM(glOrtho), SHIM(glTranslatef), SHIM(glPointSize), SHIM(glGenTextures), SHIM(glPolygonMode),
+    SHIM(glFrontFace), SHIM(glOrtho), SHIM(glTranslatef), SHIM(glPointSize), SHIM(glPolygonMode),
     SHIM(glTexParameteriv), SHIM(glViewport), SHIM(glGetString), SHIM(glDepthMask), SHIM(glPolygonOffset),
     SHIM(glTexParameterf), SHIM(glEnable), SHIM(glClear), SHIM(glScissor), SHIM(glReadPixels), SHIM(glStencilMask),
     SHIM(glTexParameterfv), SHIM(glAreTexturesResident), SHIM(glStencilFunc), SHIM(glTexParameteri),
     SHIM(glStencilOp), SHIM(glEnableClientState), SHIM(glClearStencil), SHIM(glLightModelfv), 
     SHIM(glFinish), SHIM(glGetTexLevelParameteriv), SHIM(glAlphaFunc), SHIM(glDisable), SHIM(glCopyTexSubImage2D),
-    SHIM(glLightModeli), SHIM(glPixelStorei), SHIM(glTexCoordPointer), SHIM(glDeleteTextures), SHIM(glGetError),
+    SHIM(glLightModeli), SHIM(glPixelStorei), SHIM(glTexCoordPointer), SHIM(glGetError),
     SHIM(glTexImage2D), SHIM(glBlendFunc), SHIM(glDrawArrays), SHIM(glLoadMatrixf), SHIM(glBindTexture),
     SHIM(glCullFace),
     SHIM(gluErrorString), SHIM(gluBuild2DMipmaps),
@@ -242,8 +241,137 @@ static const shim_entry k_gl[] = {
     SHIM(glXGetClientString),
 };
 
+/* ---- checkpoints: the game's GL objects ----
+ * While a checkpoint exists, objects the game deletes are kept (a load
+ * brings back the game's references to them) until the next save, and
+ * objects it creates are remembered: after a load nothing refers to them, so
+ * they are deleted. Objects created and deleted between a save and a load
+ * are deleted right away. */
+typedef void(WINAPI *gen_fn)(GLsizei, GLuint *);
+typedef void(WINAPI *del_fn)(GLsizei, const GLuint *);
+typedef GLuint(WINAPI *create1_fn)(GLenum);
+typedef void(WINAPI *del1_fn)(GLuint);
+typedef struct { GLuint *v; size_t n, cap; } name_list;
+typedef struct {
+    const char *gen, *del;
+    bool single;  /* glCreateProgram/glCreateShader style */
+    void *real_gen, *real_del;
+    name_list born, dead;
+} gl_kind;
+static gl_kind g_kinds[] = {
+    {"glGenTextures", "glDeleteTextures"},
+    {"glGenBuffers", "glDeleteBuffers"},
+    {"glGenBuffersARB", "glDeleteBuffersARB"},
+    {"glGenFramebuffers", "glDeleteFramebuffers"},
+    {"glGenFramebuffersEXT", "glDeleteFramebuffersEXT"},
+    {"glGenRenderbuffers", "glDeleteRenderbuffers"},
+    {"glGenRenderbuffersEXT", "glDeleteRenderbuffersEXT"},
+    {"glGenVertexArrays", "glDeleteVertexArrays"},
+    {"glGenQueries", "glDeleteQueries"},
+    {"glGenSamplers", "glDeleteSamplers"},
+    {"glCreateProgram", "glDeleteProgram", true},
+    {"glCreateShader", "glDeleteShader", true},
+};
+static SRWLOCK g_obj_lock = SRWLOCK_INIT;
+
+static void *gl_real(const char *name) {
+    void *fn = (void *)wglGetProcAddress(name);
+    if ((uintptr_t)fn <= 3 || (intptr_t)fn == -1) fn = NULL;
+    if (!fn) fn = (void *)GetProcAddress(GetModuleHandleW(L"opengl32.dll"), name);
+    if (!fn) fatal("OpenGL: %s is missing", name);
+    return fn;
+}
+static void list_add(name_list *l, GLuint id) {
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 256;
+        l->v = realloc(l->v, l->cap * sizeof *l->v);
+    }
+    l->v[l->n++] = id;
+}
+static bool list_take(name_list *l, GLuint id) {
+    for (size_t i = l->n; i-- > 0;)
+        if (l->v[i] == id) { l->v[i] = l->v[--l->n]; return true; }
+    return false;
+}
+static void real_delete(gl_kind *g, GLsizei n, const GLuint *ids) {
+    if (n <= 0) return;
+    if (!g->real_del) g->real_del = gl_real(g->del);
+    if (g->single) for (GLsizei i = 0; i < n; i++) ((del1_fn)g->real_del)(ids[i]);
+    else ((del_fn)g->real_del)(n, ids);
+}
+static void kind_gen(int k, GLsizei n, GLuint *ids) {
+    gl_kind *g = &g_kinds[k];
+    if (!g->real_gen) g->real_gen = gl_real(g->gen);
+    ((gen_fn)g->real_gen)(n, ids);
+    if (!snapshot_exists() || n <= 0) return;
+    AcquireSRWLockExclusive(&g_obj_lock);
+    for (GLsizei i = 0; i < n; i++) list_add(&g->born, ids[i]);
+    ReleaseSRWLockExclusive(&g_obj_lock);
+}
+static GLuint kind_create(int k, GLenum type) {
+    gl_kind *g = &g_kinds[k];
+    if (!g->real_gen) g->real_gen = gl_real(g->gen);
+    GLuint id = k == 10 ? ((GLuint(WINAPI *)(void))g->real_gen)() : ((create1_fn)g->real_gen)(type);
+    if (id && snapshot_exists()) {
+        AcquireSRWLockExclusive(&g_obj_lock);
+        list_add(&g->born, id);
+        ReleaseSRWLockExclusive(&g_obj_lock);
+    }
+    return id;
+}
+static void kind_del(int k, GLsizei n, const GLuint *ids) {
+    gl_kind *g = &g_kinds[k];
+    if (!snapshot_exists()) { real_delete(g, n, ids); return; }
+    GLuint now[64];
+    GLsizei k2 = 0;
+    AcquireSRWLockExclusive(&g_obj_lock);
+    for (GLsizei i = 0; i < n; i++) {
+        if (!ids[i]) continue;
+        if (list_take(&g->born, ids[i]) && k2 < (GLsizei)ARRAY_LEN(now)) now[k2++] = ids[i];
+        else list_add(&g->dead, ids[i]);
+    }
+    ReleaseSRWLockExclusive(&g_obj_lock);
+    real_delete(g, k2, now);
+}
+#define KIND(i)                                                                                         static SYSV void gen_##i(GLsizei n, GLuint *ids) { kind_gen(i, n, ids); }                           static SYSV void del_##i(GLsizei n, const GLuint *ids) { kind_del(i, n, ids); }
+KIND(0) KIND(1) KIND(2) KIND(3) KIND(4) KIND(5) KIND(6) KIND(7) KIND(8) KIND(9)
+static SYSV GLuint create_program(void) { return kind_create(10, 0); }
+static SYSV void del_program(GLuint id) { kind_del(10, 1, &id); }
+static SYSV GLuint create_shader(GLenum t) { return kind_create(11, t); }
+static SYSV void del_shader(GLuint id) { kind_del(11, 1, &id); }
+static void *const k_gen_w[] = {gen_0, gen_1, gen_2, gen_3, gen_4, gen_5, gen_6, gen_7, gen_8, gen_9, create_program, create_shader};
+static void *const k_del_w[] = {del_0, del_1, del_2, del_3, del_4, del_5, del_6, del_7, del_8, del_9, del_program, del_shader};
+
+static size_t flush(bool born) {
+    size_t total = 0;
+    AcquireSRWLockExclusive(&g_obj_lock);
+    for (size_t k = 0; k < ARRAY_LEN(g_kinds); k++) {
+        gl_kind *g = &g_kinds[k];
+        name_list *l = born ? &g->born : &g->dead;
+        if (l->n) real_delete(g, (GLsizei)l->n, l->v);
+        total += l->n;
+        g->born.n = g->dead.n = 0;
+    }
+    ReleaseSRWLockExclusive(&g_obj_lock);
+    return total;
+}
+/* after a save: what the game deleted before it can go now */
+void gl_snapshot_saved(void) {
+    size_t n = flush(false);
+    if (n) LOGI("checkpoint: deleted %zu GL objects the game had let go of", n);
+}
+/* after a load: what the game made since the save is unreferenced */
+void gl_snapshot_loaded(void) {
+    size_t n = flush(true);
+    LOGI("checkpoint: deleted %zu GL objects made after the save", n);
+}
+
 SHIM_TABLE(gl) {
     thunk_selftest();
     REGISTER_TABLE(k_gl);
+    for (size_t k = 0; k < ARRAY_LEN(g_kinds); k++) {
+        registry_add(g_kinds[k].gen, k_gen_w[k]);
+        registry_add(g_kinds[k].del, k_del_w[k]);
+    }
     vfb_register();  /* glDrawBuffer, glReadBuffer, glGetIntegerv and framebuffer binding */
 }

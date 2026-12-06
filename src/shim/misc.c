@@ -6,6 +6,7 @@
 #include <sys/timeb.h>
 #include <intrin.h>
 #include "../det.h"
+#include "lxthread.h"
 
 /* ================= errno ================= */
 static __declspec(thread) int t_errno;
@@ -101,31 +102,48 @@ const char *lx_strerror(int e) {
 static SYSV char *sh_strerror(int e) { return (char *)lx_strerror(e); }
 
 /* ================= memory ================= */
-/* One allocator for everything so free() works on any of them, including
- * aligned_alloc() blocks: _aligned_malloc with at least glibc's 16 bytes. */
+/* The game's heap (gameheap.c), which a checkpoint copies whole. Everything
+ * handed to the game that it may free() comes from it. */
 static SYSV void *sh_malloc(size_t n) {
-    void *p = _aligned_malloc(n ? n : 1, 16);
+    void *p = gh_malloc(n);
     if (!p) lx_errno = LX_ENOMEM;
     return p;
 }
-static SYSV void sh_free(void *p) { if (p) _aligned_free(p); }
+static SYSV void sh_free(void *p) {
+    if (!p) return;
+    if (gh_owns(p)) gh_free(p);
+    else {
+        static int told;
+        if (told++ < 3) {
+            char where[256];
+            elf_describe_addr((uintptr_t)__builtin_return_address(0), where, sizeof where);
+            LOGW("free(%p) from %s: not from the game's heap, ignored", p, where);
+        }
+    }
+}
 static SYSV void *sh_calloc(size_t a, size_t b) {
     size_t n = a * b;
     if (b && n / b != a) { lx_errno = LX_ENOMEM; return NULL; }
-    void *p = sh_malloc(n);
-    if (p) memset(p, 0, n);
+    void *p = gh_calloc(a, b);
+    if (!p) lx_errno = LX_ENOMEM;
     return p;
 }
 static SYSV void *sh_realloc(void *p, size_t n) {
     if (!p) return sh_malloc(n);
     if (!n) { sh_free(p); return NULL; }
-    void *q = _aligned_realloc(p, n, 16);
+    void *q = gh_realloc(p, n);
     if (!q) lx_errno = LX_ENOMEM;
     return q;
 }
-static SYSV void *sh_aligned_alloc(size_t align, size_t n) {
-    return _aligned_malloc(n ? n : 1, align < 16 ? 16 : align);
+static SYSV void *sh_aligned_alloc(size_t align, size_t n) { return gh_memalign(align, n); }
+static SYSV void *sh_memalign(size_t align, size_t n) { return gh_memalign(align, n); }
+static SYSV int sh_posix_memalign(void **out, size_t align, size_t n) {
+    void *p = gh_memalign(align, n);
+    if (!p) return LX_ENOMEM;
+    *out = p;
+    return 0;
 }
+static SYSV size_t sh_malloc_usable_size(void *p) { return p ? gh_usable_size(p) : 0; }
 
 /* ================= environment ================= */
 char **g_lx_environ;
@@ -234,6 +252,21 @@ void lx_clock_pause(bool on) {
     ReleaseSRWLockExclusive(&g_clock_lock);
 }
 
+/* Checkpoints: the game's monotonic clock now (in QPC ticks), and setting
+ * the lag so that it reads `game_now` again (a load puts the game back in
+ * time: it must not see the time between the save and the load). */
+int64_t lx_clock_game_ticks(void) {
+    int64_t now = qpc_now();
+    return now - clock_lag(now);
+}
+void lx_clock_set_game_ticks(int64_t game_now) {
+    int64_t now = qpc_now();
+    AcquireSRWLockExclusive(&g_clock_lock);
+    int64_t paused = g_paused_since ? now - g_paused_since : 0;
+    g_paused_total = now - game_now - paused;
+    ReleaseSRWLockExclusive(&g_clock_lock);
+}
+
 int64_t lx_realtime_ns(void) {
     if (g_det) return DET_EPOCH_NS + det_time_ns();
     FILETIME ft;
@@ -322,6 +355,21 @@ static SYSV int sh_gettimeofday(lx_timeval *tv, void *tz) {
 
 static SYSV int sh_settimeofday(const lx_timeval *tv, const void *tz) { return lx_fail(LX_EPERM); }
 
+/* CPU-time clocks: a checkpoint load must not let them jump, and a thread
+ * moved onto a new Windows thread starts that one's count from zero. */
+static int64_t g_cpu_proc_adjust;
+int64_t lx_cpu_thread(lx_thread *t) {
+    FILETIME c, e, k, u;
+    if (!t->os || !GetThreadTimes(t->os, &c, &e, &k, &u)) return t->cpu_adjust;
+    return (int64_t)(ft_to_u64(k) + ft_to_u64(u)) + t->cpu_adjust;
+}
+int64_t lx_cpu_process(void) {
+    FILETIME c, e, k, u;
+    GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+    return (int64_t)(ft_to_u64(k) + ft_to_u64(u)) + g_cpu_proc_adjust;
+}
+void lx_cpu_process_set(int64_t v) { g_cpu_proc_adjust += v - lx_cpu_process(); }
+
 static SYSV int sh_clock_gettime(int clk, lx_timespec *ts) {
     DET_NOTE("clock_gettime");
     det_polled();
@@ -333,10 +381,8 @@ static SYSV int sh_clock_gettime(int clk, lx_timespec *ts) {
         mono_timespec(ts);
         return 0;
     case 2: case 3: { /* PROCESS/THREAD CPU time */
-        FILETIME c, e, k, u;
-        if (clk == 2) GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
-        else GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u);
-        uint64_t t = ft_to_u64(k) + ft_to_u64(u);
+        int64_t t = clk == 2 ? lx_cpu_process() : lx_cpu_thread(lx_self());
+        if (t < 0) t = 0;
         ts->tv_sec = t / 10000000;
         ts->tv_nsec = (t % 10000000) * 100;
         return 0;
@@ -370,14 +416,17 @@ static void sleep_ns(int64_t ns) {
     if (ns <= 0) { SwitchToThread(); return; }
     static __declspec(thread) HANDLE timer;
     if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    lx_safe_begin();  /* a checkpoint may stop and restore this thread while it sleeps */
     if (timer) {
         LARGE_INTEGER due = {.QuadPart = -(ns / 100 ? ns / 100 : 1)};
         if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
             WaitForSingleObject(timer, INFINITE);
+            lx_safe_end();
             return;
         }
     }
     Sleep((DWORD)((ns + 999999) / 1000000));
+    lx_safe_end();
 }
 
 static SYSV int sh_nanosleep(const lx_timespec *req, lx_timespec *rem) {
@@ -601,7 +650,7 @@ static SYSV int sh___libc_current_sigrtmin(void) { return 34; }
 /* ================= misc ================= */
 static SYSV lx_long sh_syscall(lx_long n, lx_long a, lx_long b, lx_long c, lx_long d, lx_long e) {
     switch (n) {
-    case 186: return (lx_long)GetCurrentThreadId();  /* SYS_gettid */
+    case 186: return (lx_long)lx_gettid();  /* SYS_gettid */
     case 39: return (lx_long)GetCurrentProcessId();  /* SYS_getpid */
     default:
         LOGW("syscall(%lld) not supported", n);
@@ -610,7 +659,7 @@ static SYSV lx_long sh_syscall(lx_long n, lx_long a, lx_long b, lx_long c, lx_lo
 }
 
 static SYSV int sh_backtrace(void **buf, int n) { return 0; }
-static SYSV char **sh_backtrace_symbols(void *const *buf, int n) { return calloc(n ? n : 1, sizeof(char *)); }
+static SYSV char **sh_backtrace_symbols(void *const *buf, int n) { return gh_calloc(n ? n : 1, sizeof(char *)); }
 
 static SYSV unsigned sh_gnu_dev_major(uint64_t d) { return (unsigned)(((d >> 32) & 0xfffff000) | ((d >> 8) & 0xfff)); }
 static SYSV unsigned sh_gnu_dev_minor(uint64_t d) { return (unsigned)(((d >> 12) & 0xffffff00) | (d & 0xff)); }
@@ -808,7 +857,8 @@ static SYSV int sh_register_printf_specifier(int spec, void *fn, void *arginfo) 
 static const shim_entry k_misc[] = {
     SHIM(register_printf_type), SHIM(register_printf_modifier), SHIM(register_printf_specifier),
     SHIM(__errno_location), SHIM(__h_errno_location), SHIM(strerror),
-    SHIM(malloc), SHIM(free), SHIM(calloc), SHIM(realloc), SHIM(aligned_alloc),
+    SHIM(malloc), SHIM(free), SHIM(calloc), SHIM(realloc), SHIM(aligned_alloc), SHIM(memalign),
+    SHIM(posix_memalign), SHIM(malloc_usable_size),
     SHIM(getenv), SHIM_AS("secure_getenv", sh_getenv), SHIM(setenv), SHIM(unsetenv),
     SHIM(time), SHIM(gettimeofday), SHIM(settimeofday), SHIM(clock_gettime), SHIM(clock_getres),
     SHIM(timespec_get), SHIM(clock), SHIM(nanosleep), SHIM(usleep), SHIM(sleep),

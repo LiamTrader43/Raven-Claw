@@ -1,17 +1,54 @@
 /* libc: file descriptors, files, directories, stat, mmap, shm, termios. */
 #include "lx.h"
 #include "registry.h"
+#include "../snapshot.h"
 #include <io.h>
 
 /* ================= descriptor table ================= */
 static fd_entry g_fds[LX_MAX_FDS];
 static SRWLOCK g_fd_lock = SRWLOCK_INIT;
+/* checkpoints: like streams (stdio.c), files open at the last save stay
+ * open when closed, and a load puts each file's position back */
+static bool g_fd_closed[LX_MAX_FDS], g_fd_in_save[LX_MAX_FDS];
+static int64_t g_fd_pos[LX_MAX_FDS];
+
+static void fd_close_now(int fd) {
+    fd_entry *e = &g_fds[fd];
+    if (e->fdflags != -1 && e->h != INVALID_HANDLE_VALUE) CloseHandle(e->h);
+    fd_release(fd);
+}
+void fs_snapshot_save(void) {
+    for (int i = 3; i < LX_MAX_FDS; i++) {
+        /* (a descriptor borrowed from a stdio stream, fdflags -1, shares its
+         * handle: the stream's position, which counts its read-ahead, is
+         * what's restored, by stdio.c) */
+        g_fd_in_save[i] = g_fds[i].kind == FDK_FILE && !g_fd_closed[i] && g_fds[i].fdflags != -1;
+        LARGE_INTEGER zero = {0}, cur = {0};
+        if (g_fd_in_save[i] && SetFilePointerEx(g_fds[i].h, zero, &cur, FILE_CURRENT)) g_fd_pos[i] = cur.QuadPart;
+    }
+}
+void fs_snapshot_saved(void) {
+    AcquireSRWLockExclusive(&g_fd_lock);
+    for (int i = 3; i < LX_MAX_FDS; i++)
+        if (g_fds[i].kind == FDK_FILE && g_fd_closed[i]) fd_close_now(i);
+    ReleaseSRWLockExclusive(&g_fd_lock);
+}
+void fs_snapshot_load(void) {
+    for (int i = 3; i < LX_MAX_FDS; i++) {
+        if (g_fds[i].kind != FDK_FILE || g_fds[i].fdflags == -1) continue;
+        if (!g_fd_in_save[i]) { fd_close_now(i); continue; }
+        g_fd_closed[i] = false;
+        LARGE_INTEGER pos = {.QuadPart = g_fd_pos[i]};
+        SetFilePointerEx(g_fds[i].h, pos, NULL, FILE_BEGIN);
+    }
+}
 
 int fd_alloc(fd_kind kind) {
     AcquireSRWLockExclusive(&g_fd_lock);
     for (int i = 0; i < LX_MAX_FDS; i++) {
         if (g_fds[i].kind == FDK_FREE) {
             memset(&g_fds[i], 0, sizeof g_fds[i]);
+            g_fd_closed[i] = g_fd_in_save[i] = false;
             g_fds[i].kind = kind;
             g_fds[i].h = INVALID_HANDLE_VALUE;
             g_fds[i].s = INVALID_SOCKET;
@@ -129,6 +166,10 @@ static SYSV int sh_close(int fd) {
     fd_entry *e = fd_get(fd);
     if (!e) return lx_fail(LX_EBADF);
     if (fd < 3) return 0;
+    if (e->kind == FDK_FILE && snapshot_exists() && g_fd_in_save[fd]) {  /* the checkpoint may still use it */
+        g_fd_closed[fd] = true;
+        return 0;
+    }
     switch (e->kind) {
     case FDK_SOCKET: net_close_socket(e); break;
     case FDK_FILE: case FDK_PIPE: case FDK_DIRFD: case FDK_EVENT:
@@ -453,7 +494,7 @@ static SYSV char *sh_getcwd(char *buf, size_t n) {
     char *p = lx_path_from_win(w);
     size_t l = strlen(p);
     if (!buf) {
-        buf = _aligned_malloc(n > l ? n : l + 1, 16);
+        buf = gh_malloc(n > l ? n : l + 1);
         n = n > l ? n : l + 1;
     }
     if (l + 1 > n) { free(p); lx_errno = LX_ERANGE; return NULL; }
@@ -471,7 +512,7 @@ static SYSV char *sh_realpath(const char *path, char *out) {
     free(w);
     if (!n || a == INVALID_FILE_ATTRIBUTES) { lx_errno = LX_ENOENT; return NULL; }
     char *p = lx_path_from_win(full);
-    if (!out) out = _aligned_malloc(4096, 16);
+    if (!out) out = gh_malloc(4096);
     snprintf(out, 4096, "%s", p);
     free(p);
     return out;
@@ -496,12 +537,12 @@ static SYSV lx_dir *sh_opendir(const char *path) {
     wchar_t *pat = malloc(n * sizeof *pat);
     swprintf(pat, n, L"%ls\\*", w);
     free(w);
-    lx_dir *d = calloc(1, sizeof *d);
+    lx_dir *d = gh_calloc(1, sizeof *d);  /* game heap: checkpoints restore it */
     d->find = FindFirstFileW(pat, &d->data);
     free(pat);
     if (d->find == INVALID_HANDLE_VALUE) {
         lx_errno = lx_errno_from_win32(GetLastError());
-        free(d);
+        gh_free(d);
         return NULL;
     }
     d->first = true;
@@ -526,7 +567,7 @@ static SYSV void *sh_readdir(lx_dir *d) {
 static SYSV int sh_closedir(lx_dir *d) {
     if (!d) return lx_fail(LX_EBADF);
     FindClose(d->find);
-    free(d);
+    gh_free(d);
     return 0;
 }
 
@@ -547,10 +588,74 @@ static DWORD prot_to_page(int prot) {
     }
 }
 
+/* Live mappings, for checkpoints (snapshot.c): their contents are part of
+ * the game's state. While a checkpoint exists, unmapping only forgets a
+ * mapping (a load may bring back the game's pointers into it); the memory
+ * is released at the next save, and mappings made after a save are released
+ * by a load. */
+typedef struct { uint8_t *addr; size_t len; bool live, born; } lx_map;
+static lx_map *g_maps;
+static size_t g_nmaps, g_capmaps;
+static SRWLOCK g_map_lock = SRWLOCK_INIT;
+
+static void map_add(void *p, size_t len) {
+    AcquireSRWLockExclusive(&g_map_lock);
+    if (g_nmaps == g_capmaps) {
+        g_capmaps = g_capmaps ? g_capmaps * 2 : 64;
+        g_maps = realloc(g_maps, g_capmaps * sizeof *g_maps);
+    }
+    g_maps[g_nmaps++] = (lx_map){p, len, true, snapshot_exists()};
+    ReleaseSRWLockExclusive(&g_map_lock);
+}
+
+typedef struct { int key; size_t size; void *mem; int attach; } shm_seg;
+static shm_seg g_shm[32];
+
+/* Each live mapping and shared memory segment, for the snapshot to copy. */
+void fs_maps_each(void (*fn)(void *ctx, uint8_t *addr, size_t len), void *ctx) {
+    AcquireSRWLockShared(&g_map_lock);
+    for (size_t i = 0; i < g_nmaps; i++)
+        if (g_maps[i].live) fn(ctx, g_maps[i].addr, g_maps[i].len);
+    ReleaseSRWLockShared(&g_map_lock);
+    for (int i = 0; i < 32; i++)
+        if (g_shm[i].mem) fn(ctx, g_shm[i].mem, g_shm[i].size ? g_shm[i].size : 4096);
+}
+static void map_release(lx_map *m) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(m->addr, &mbi, sizeof mbi) && mbi.AllocationBase == m->addr) VirtualFree(m->addr, 0, MEM_RELEASE);
+    else VirtualFree(m->addr, m->len, MEM_DECOMMIT);
+}
+/* After a save: unmapped ones go now; after a load: ones made since the save
+ * go, and the unmapped ones are live again. */
+void fs_maps_saved(void) {
+    AcquireSRWLockExclusive(&g_map_lock);
+    size_t k = 0;
+    for (size_t i = 0; i < g_nmaps; i++) {
+        if (!g_maps[i].live) { map_release(&g_maps[i]); continue; }
+        g_maps[i].born = false;
+        g_maps[k++] = g_maps[i];
+    }
+    g_nmaps = k;
+    ReleaseSRWLockExclusive(&g_map_lock);
+}
+void fs_maps_loaded(void) {
+    AcquireSRWLockExclusive(&g_map_lock);
+    size_t k = 0;
+    for (size_t i = 0; i < g_nmaps; i++) {
+        if (g_maps[i].born) { map_release(&g_maps[i]); continue; }
+        g_maps[i].live = true;
+        g_maps[k++] = g_maps[i];
+    }
+    g_nmaps = k;
+    ReleaseSRWLockExclusive(&g_map_lock);
+}
+
 static SYSV void *sh_mmap64(void *addr, size_t len, int prot, int flags, int fd, int64_t off) {
     void *p = VirtualAlloc((flags & LX_MAP_FIXED) ? addr : NULL, len, MEM_RESERVE | MEM_COMMIT,
                            prot ? PAGE_EXECUTE_READWRITE : PAGE_NOACCESS);
     if (!p) { lx_errno = LX_ENOMEM; return (void *)-1; }
+    LOGD("mmap(%zu bytes, prot %d, flags %#x) = %p", len, prot, flags, p);
+    if (prot) map_add(p, len);
     if (!(flags & LX_MAP_ANONYMOUS)) {
         /* File mapping: copy the contents (private snapshot). */
         fd_entry *e = fd_get(fd);
@@ -563,6 +668,17 @@ static SYSV void *sh_mmap64(void *addr, size_t len, int prot, int flags, int fd,
     return p;
 }
 static SYSV int sh_munmap(void *addr, size_t len) {
+    AcquireSRWLockExclusive(&g_map_lock);
+    lx_map *m = NULL;
+    for (size_t i = 0; i < g_nmaps && !m; i++)
+        if (g_maps[i].live && g_maps[i].addr == addr) m = &g_maps[i];
+    if (m && snapshot_exists() && !m->born) {  /* keep it for the checkpoint */
+        m->live = false;
+        ReleaseSRWLockExclusive(&g_map_lock);
+        return 0;
+    }
+    if (m) *m = g_maps[--g_nmaps];
+    ReleaseSRWLockExclusive(&g_map_lock);
     MEMORY_BASIC_INFORMATION mbi;
     if (VirtualQuery(addr, &mbi, sizeof mbi) && mbi.AllocationBase == addr) VirtualFree(addr, 0, MEM_RELEASE);
     else VirtualFree(addr, len, MEM_DECOMMIT);
@@ -574,8 +690,6 @@ static SYSV int sh_mprotect(void *addr, size_t len, int prot) {
 }
 
 /* ================= System V shared memory (in-process only) ================= */
-typedef struct { int key; size_t size; void *mem; int attach; } shm_seg;
-static shm_seg g_shm[32];
 static SYSV int sh_shmget(int key, size_t size, int flags) {
     for (int i = 0; i < 32; i++)
         if (g_shm[i].mem && key != 0 && g_shm[i].key == key) return i;
@@ -584,6 +698,7 @@ static SYSV int sh_shmget(int key, size_t size, int flags) {
             g_shm[i].key = key;
             g_shm[i].size = size;
             g_shm[i].mem = VirtualAlloc(NULL, size ? size : 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            LOGD("shmget(key %#x, %zu bytes) = %d at %p", key, size, i, g_shm[i].mem);
             return i;
         }
     }

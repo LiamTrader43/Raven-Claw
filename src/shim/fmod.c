@@ -19,6 +19,7 @@
 #include "lx.h"
 #include "registry.h"
 #include "../det.h"
+#include "../snapshot.h"
 #include <windows.h>
 
 typedef int FRES;
@@ -71,8 +72,10 @@ static ev_cb_sysv g_ev_cb[CB_SLOTS];
 static cc_cb_sysv g_cc_cb[CB_SLOTS];
 static SRWLOCK g_cb_lock = SRWLOCK_INIT;
 
-#define EV_TRAMP(i) static FRES ev_tramp_##i(unsigned t, H e, void *p) { return g_ev_cb[i](t, e, p); }
-#define CC_TRAMP(i) static FRES cc_tramp_##i(H c, int a, int b, void *d1, void *d2) { return g_cc_cb[i](c, a, b, d1, d2); }
+/* The callbacks run game code, also on FMOD's own threads: not while a
+ * checkpoint is being saved or loaded (snapshot.c). */
+#define EV_TRAMP(i)                                                  static FRES ev_tramp_##i(unsigned t, H e, void *p) {                 snapshot_gate_enter();                                           FRES r = g_ev_cb[i](t, e, p);                                    snapshot_gate_leave();                                           return r;                                                    }
+#define CC_TRAMP(i)                                                        static FRES cc_tramp_##i(H c, int a, int b, void *d1, void *d2) {         snapshot_gate_enter();                                                 FRES r = g_cc_cb[i](c, a, b, d1, d2);                                  snapshot_gate_leave();                                                 return r;                                                          }
 EV_TRAMP(0) EV_TRAMP(1) EV_TRAMP(2) EV_TRAMP(3) EV_TRAMP(4) EV_TRAMP(5) EV_TRAMP(6) EV_TRAMP(7)
 EV_TRAMP(8) EV_TRAMP(9) EV_TRAMP(10) EV_TRAMP(11) EV_TRAMP(12) EV_TRAMP(13) EV_TRAMP(14) EV_TRAMP(15)
 CC_TRAMP(0) CC_TRAMP(1) CC_TRAMP(2) CC_TRAMP(3) CC_TRAMP(4) CC_TRAMP(5) CC_TRAMP(6) CC_TRAMP(7)
@@ -240,11 +243,43 @@ static SYSV FRES studio_release(H s) { return p_FMOD_Studio_System_Release()(s);
 static SYSV FRES studio_update(H s) { return p_FMOD_Studio_System_Update()(s); }
 static SYSV FRES studio_flush(H s) { return p_FMOD_Studio_System_FlushCommands()(s); }
 static SYSV FRES studio_lowlevel(H s, H *o) { return p_FMOD_Studio_System_GetLowLevelSystem()(s, o); }
+/* ---- checkpoints: banks, event instances, sounds and channels ----
+ * Like GL objects (gl.c): while a checkpoint exists, what the game releases
+ * stays until the next save, and what it creates is stopped and released by
+ * a load (the game no longer knows about it). */
+typedef struct { H *v; size_t n, cap; } h_list;
+static h_list g_inst_born, g_inst_dead, g_sound_born, g_sound_dead, g_chan_born, g_bank_born, g_bank_dead;
+static SRWLOCK g_track_lock = SRWLOCK_INIT;
+static void h_add(h_list *l, H h) {
+    AcquireSRWLockExclusive(&g_track_lock);
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 64;
+        l->v = realloc(l->v, l->cap * sizeof *l->v);
+    }
+    l->v[l->n++] = h;
+    ReleaseSRWLockExclusive(&g_track_lock);
+}
+static bool h_take(h_list *l, H h) {
+    bool r = false;
+    AcquireSRWLockExclusive(&g_track_lock);
+    for (size_t i = l->n; i-- > 0 && !r;)
+        if (l->v[i] == h) { l->v[i] = l->v[--l->n]; r = true; }
+    ReleaseSRWLockExclusive(&g_track_lock);
+    return r;
+}
+/* Released after the save: keep it (true) unless it was also made after it. */
+static bool keep_released(h_list *born, h_list *dead, H h) {
+    if (!snapshot_exists() || h_take(born, h)) return false;
+    h_add(dead, h);
+    return true;
+}
+
 static SYSV FRES studio_load_bank(H s, const char *file, unsigned flags, H *bank) {
     char *w = win_path_utf8(file);
     FRES r = w ? p_FMOD_Studio_System_LoadBankFile()(s, w, flags, bank) : FMOD_ERR_FILE_NOTFOUND;
     LOGD("FMOD: loadBankFile(%s) = %d", file, r);
     free(w);
+    if (r == FMOD_OK && bank && snapshot_exists()) h_add(&g_bank_born, *bank);
     return r;
 }
 static SYSV FRES studio_get_bus(H s, const char *path, H *bus) { return p_FMOD_Studio_System_GetBus()(s, path, bus); }
@@ -258,7 +293,7 @@ FN(FMOD_Studio_Bus_GetChannelGroup, FRES, (H, H *))
 FN(FMOD_Studio_Bus_StopAllEvents, FRES, (H, int))
 FN(FMOD_Studio_Bus_SetMute, FRES, (H, int))
 FN(FMOD_Studio_Bus_SetVolume, FRES, (H, float))
-static SYSV FRES bank_unload(H b) { return p_FMOD_Studio_Bank_Unload()(b); }
+static SYSV FRES bank_unload(H b) { return keep_released(&g_bank_born, &g_bank_dead, b) ? FMOD_OK : p_FMOD_Studio_Bank_Unload()(b); }
 static SYSV FRES bank_load_samples(H b) { return p_FMOD_Studio_Bank_LoadSampleData()(b); }
 static SYSV FRES bus_get_group(H b, H *g) { return p_FMOD_Studio_Bus_GetChannelGroup()(b, g); }
 static SYSV FRES bus_stop_all(H b, int mode) { return p_FMOD_Studio_Bus_StopAllEvents()(b, mode); }
@@ -277,7 +312,11 @@ static SYSV FRES desc_get_instances(H d, H *a, int n, int *c) { return p_FMOD_St
 static SYSV FRES desc_get_count(H d, int *c) { return p_FMOD_Studio_EventDescription_GetInstanceCount()(d, c); }
 static SYSV FRES desc_get_max(H d, float *v) { return p_FMOD_Studio_EventDescription_GetMaximumDistance()(d, v); }
 static SYSV FRES desc_get_min(H d, float *v) { return p_FMOD_Studio_EventDescription_GetMinimumDistance()(d, v); }
-static SYSV FRES desc_create(H d, H *i) { return p_FMOD_Studio_EventDescription_CreateInstance()(d, i); }
+static SYSV FRES desc_create(H d, H *i) {
+    FRES r = p_FMOD_Studio_EventDescription_CreateInstance()(d, i);
+    if (r == FMOD_OK && snapshot_exists()) h_add(&g_inst_born, *i);
+    return r;
+}
 
 /* ---- Studio::EventInstance ---- */
 FN(FMOD_Studio_EventInstance_GetUserData, FRES, (H, void **))
@@ -296,7 +335,7 @@ static SYSV FRES inst_get_ud(H i, void **u) { return p_FMOD_Studio_EventInstance
 static SYSV FRES inst_set_ud(H i, void *u) { return p_FMOD_Studio_EventInstance_SetUserData()(i, u); }
 static SYSV FRES inst_set_3d(H i, const void *a) { return p_FMOD_Studio_EventInstance_Set3DAttributes()(i, a); }
 static SYSV FRES inst_get_3d(H i, void *a) { return p_FMOD_Studio_EventInstance_Get3DAttributes()(i, a); }
-static SYSV FRES inst_release(H i) { return p_FMOD_Studio_EventInstance_Release()(i); }
+static SYSV FRES inst_release(H i) { return keep_released(&g_inst_born, &g_inst_dead, i) ? FMOD_OK : p_FMOD_Studio_EventInstance_Release()(i); }
 static SYSV FRES inst_get_desc(H i, H *d) { return p_FMOD_Studio_EventInstance_GetDescription()(i, d); }
 static SYSV FRES inst_set_callback(H i, void *cb, unsigned mask) {
     return p_FMOD_Studio_EventInstance_SetCallback()(i, tramp_for((void **)g_ev_cb, k_ev_tramp, cb), mask);
@@ -341,6 +380,7 @@ static SYSV FRES sys_create_sound(H s, const char *name, unsigned mode, void *ex
     if (!w) return FMOD_ERR_FILE_NOTFOUND;
     FRES r = p_FMOD_System_CreateSound()(s, w, mode | FMOD_UNICODE, ex, snd);
     LOGD("FMOD: createSound(%s) = %d", name, r);
+    if (r == FMOD_OK && snapshot_exists()) h_add(&g_sound_born, *snd);
     free(w);
     return r;
 }
@@ -348,7 +388,11 @@ static SYSV FRES sys_num_drivers(H s, int *n) { return p_FMOD_System_GetNumDrive
 static SYSV FRES sys_set_format(H s, int rate, int mode, int raw) { return p_FMOD_System_SetSoftwareFormat()(s, rate, mode, raw); }
 static SYSV FRES sys_set_3d(H s, float a, float b, float c) { return p_FMOD_System_Set3DSettings()(s, a, b, c); }
 static SYSV FRES sys_get_3d(H s, float *a, float *b, float *c) { return p_FMOD_System_Get3DSettings()(s, a, b, c); }
-static SYSV FRES sys_play(H s, H snd, H group, bool paused, H *ch) { return p_FMOD_System_PlaySound()(s, snd, group, paused, ch); }
+static SYSV FRES sys_play(H s, H snd, H group, bool paused, H *ch) {
+    FRES r = p_FMOD_System_PlaySound()(s, snd, group, paused, ch);
+    if (r == FMOD_OK && ch && snapshot_exists()) h_add(&g_chan_born, *ch);
+    return r;
+}
 static SYSV FRES sys_driver_info(H s, int id, char *name, int n, void *guid, int *rate, int *mode, int *channels) {
     return p_FMOD_System_GetDriverInfo()(s, id, name, n, guid, rate, mode, channels);
 }
@@ -371,7 +415,7 @@ FN(FMOD_Channel_Set3DAttributes, FRES, (H, const void *, const void *, const voi
 FN(FMOD_Channel_SetPan, FRES, (H, float))
 FN(FMOD_DSP_GetMeteringInfo, FRES, (H, void *, void *))
 FN(FMOD_DSP_SetMeteringEnabled, FRES, (H, int, int))
-static SYSV FRES sound_release(H s) { return p_FMOD_Sound_Release()(s); }
+static SYSV FRES sound_release(H s) { return keep_released(&g_sound_born, &g_sound_dead, s) ? FMOD_OK : p_FMOD_Sound_Release()(s); }
 static SYSV FRES ch_set_position(H c, unsigned pos, unsigned unit) { return p_FMOD_Channel_SetPosition()(c, pos, unit); }
 static SYSV FRES ch_set_loop(H c, int n) { return p_FMOD_Channel_SetLoopCount()(c, n); }
 static SYSV FRES cc_get_dsp(H c, int i, H *d) { return p_FMOD_Channel_GetDSP()(c, i, d); }
@@ -459,3 +503,42 @@ static const shim_entry k_fmod[] = {
 };
 
 SHIM_TABLE(fmod) { REGISTER_TABLE(k_fmod); }
+
+/* ---- checkpoints (snapshot.c), on the game thread ---- */
+static size_t release_all(h_list *l, FRES (*fn)(H)) {
+    AcquireSRWLockExclusive(&g_track_lock);
+    size_t n = l->n;
+    H *v = l->v;
+    l->v = NULL;
+    l->n = l->cap = 0;
+    ReleaseSRWLockExclusive(&g_track_lock);
+    if (fn) for (size_t i = 0; i < n; i++) fn(v[i]);  /* NULL: just forget them */
+    free(v);
+    return n;
+}
+static FRES inst_stop_release(H i) {
+    p_FMOD_Studio_EventInstance_Stop()(i, 1 /* FMOD_STUDIO_STOP_IMMEDIATE */);
+    return p_FMOD_Studio_EventInstance_Release()(i);
+}
+void fmod_snapshot_saved(void) {
+    if (!g_core) return;
+    size_t a = release_all(&g_inst_dead, p_FMOD_Studio_EventInstance_Release());
+    size_t b = release_all(&g_sound_dead, p_FMOD_Sound_Release());
+    release_all(&g_bank_dead, p_FMOD_Studio_Bank_Unload());
+    release_all(&g_bank_born, NULL);
+    release_all(&g_inst_born, NULL);  /* made before this save: the game knows them */
+    release_all(&g_sound_born, NULL);
+    release_all(&g_chan_born, NULL);
+    LOGD("checkpoint: released %zu event instances and %zu sounds the game had let go of", a, b);
+}
+void fmod_snapshot_loaded(void) {
+    if (!g_core) return;
+    size_t c = release_all(&g_chan_born, p_FMOD_Channel_Stop());
+    size_t a = release_all(&g_inst_born, inst_stop_release);
+    size_t b = release_all(&g_sound_born, p_FMOD_Sound_Release());
+    size_t d = release_all(&g_bank_born, p_FMOD_Studio_Bank_Unload());
+    AcquireSRWLockExclusive(&g_track_lock);
+    g_inst_dead.n = g_sound_dead.n = g_bank_dead.n = 0;
+    ReleaseSRWLockExclusive(&g_track_lock);
+    LOGI("checkpoint: stopped %zu channels and %zu event instances, released %zu sounds and %zu banks made after the save", c, a, b, d);
+}

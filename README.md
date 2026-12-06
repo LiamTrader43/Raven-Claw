@@ -52,6 +52,7 @@ online play with a friend.
   play and the game's folders.
 - **Online co-op**: host a game and send a friend a code; they join as player 2 with the game
   streamed to them, and don't need the game files.
+- **Checkpoints** (experimental): F5 saves the game's whole state, F9 goes back to it.
 - Skips the cabinet-only boot steps a PC can't pass (gun calibration, filesystem integrity test),
   and keeps the mouse inside the game while it has focus.
 
@@ -227,6 +228,7 @@ the Raven Claw folder.
 | Service | F3 | `service` |
 | Volume up / down | Page Up / Page Down, keypad + / - | `volup`, `voldown` |
 | Settings menu | F1 | |
+| Save / load a checkpoint | F5 / F9 | |
 
 Controls can be rebound in the F1 menu, or in `fireteam.ini` with `bind_<name>=` and a
 comma-separated list of up to four inputs. An input is an SDL key name (`Return`, `Left Shift`,
@@ -268,6 +270,26 @@ A Wii Remote (or Wii Remote Plus) with a sensor bar works as a light gun. The fi
 
 A remote takes over its player's gun as soon as it sees the sensor bar; the mouse, keyboard and
 controller keep working alongside it. In online play, the guest's first remote is their gun.
+
+### Checkpoints
+
+> [!WARNING]
+> Experimental. Checkpoints have been tested in missions on one PC, without sound; they may still
+> break the game in situations that weren't tested. If a load goes wrong, quit and start again.
+
+The arcade game has no checkpoints, so Raven Claw adds its own: **F5** saves a checkpoint of the
+whole game, at any moment, and **F9** puts the game back to that moment, as often as you like.
+There is one checkpoint at a time (F5 again replaces it), and it lasts until you quit. A message at
+the top of the picture confirms each one.
+
+- A checkpoint is kept in a file in your temp folder (`%TEMP%\RavenClaw-checkpoint-*.bin`), not in
+  memory, and Windows deletes it when the game exits. It only works in the game that saved it, so
+  it can't be kept for another session. It needs up to about 3.5 GB of free disk space.
+- The first save in a session writes the whole game (a few seconds' pause, depending on the
+  disk); after that, saves and loads only write or read what changed, and take a fraction of a
+  second.
+- They don't work in the F1 menu (close it first), or for the guest in online play. When the host
+  loads one, the guest's game jumps back too.
 
 ## The F1 menu
 
@@ -519,6 +541,22 @@ otherwise Windows' software encoder does.
   game then starts over from its title sequence (`input_reset_to_title` in `input.c`). Meanwhile
   the window and the online stream show a still of the picture from just before (`vfb_freeze`), so
   nobody sees the operator menu.
+- **Checkpoints.** The game runs natively, so a checkpoint is a copy of the process's game state
+  (`snapshot.c`): the game's heap (all of its `malloc`s, in one address range managed by dlmalloc,
+  `gameheap.c`), its ELF images, its mappings, and each game thread's stack, registers (with the
+  AVX state) and thread-local data. It is written to temp files that are deleted when the process
+  ends. The heap is a page-for-page image, and its address range is reserved with write watch, so
+  after the first save, a save writes only the pages written since the last save or load, and a
+  load reads back only the pages written since the save. Saving waits, a frame at a time, until every game thread is
+  somewhere all of its state is in that copy: in game code, in the heap or pthread code, or asleep
+  in a wait. The pthread primitives are built on a futex whose state lives in that memory, so a
+  thread can be restored in the middle of a wait. Loading copies it all back and replaces every
+  game thread with a new Windows thread that takes over its stack and registers (a blocked thread
+  can't be moved back in time in place); the old ones stay suspended. What the game holds outside
+  its memory is kept in step: its clocks (wall, monotonic and CPU time) are set back; open files go
+  back to where they were (files open at the save stay open until the next save); OpenGL objects,
+  FMOD banks, event instances and sounds the game deletes stay alive until the next save, and the
+  ones it creates after a save are deleted by a load.
 - **Online play.** Each frame the game draws is scaled to 1280x720 on the GPU, read back, converted
   to NV12 and encoded to H.264 by a Media Foundation encoder (`mfcodec.cpp`) set up for streaming:
   low-latency mode, constant bitrate, no B-frames, a keyframe every 2 s and whenever the guest
@@ -552,6 +590,8 @@ src/stream_host.cpp    online play, host: frame capture, encoding, sending, play
 src/stream_client.cpp  online play, guest: the --join window, decoding, sound, input
 src/mfcodec.cpp   H.264 encoder and decoder (Media Foundation)
 src/wiimote.c     Wii Remotes as light guns: HID, the IR camera, aiming, calibration, self-test
+src/snapshot.c    checkpoints: saving and loading the game's whole state
+src/gameheap.c    the game's heap (dlmalloc in one address range checkpoints can copy)
 src/det.c         deterministic test mode (research for lockstep play, see below)
 src/fmt.c         printf/scanf engines over a System V va_list
 src/vfs.c         generated /proc, /sys and /dev files
@@ -605,6 +645,9 @@ third_party/imgui Dear ImGui 1.93.1 (core, OpenGL3 and Win32 backends)
   `FIRETEAM_TESTSIZE=<w>x<h>` exercise the menu's write paths 30 s in (set an operator setting,
   save `fireteam.ini`, switch to fullscreen and back, change the window size), and
   `FIRETEAM_TESTRESET=<seconds>` presses **Reset to title** that many seconds in.
+- `FIRETEAM_TESTSNAP=<s>:save,<s>:load,...` saves and loads checkpoints at those times (seconds
+  after the first frame), and `FIRETEAM_SNAPTRACE=1` traces checkpoints into
+  `pm\g7\halo\snapshot_trace.txt`.
 
 </details>
 
@@ -613,6 +656,8 @@ third_party/imgui Dear ImGui 1.93.1 (core, OpenGL3 and Win32 backends)
 - [Dear ImGui](https://github.com/ocornut/imgui) 1.93.1, MIT license, in `third_party/imgui`
   (see its `LICENSE.txt`).
 - `src/gl_sigs.inc` is generated from the Khronos Group's `glext.h` (MIT license).
+- [dlmalloc](https://gee.cs.oswego.edu/dl/html/malloc.html) 2.8.6 by Doug Lea, MIT-0 license, in
+  `third_party/dlmalloc` (with a small change to allow `MORECORE` on Windows).
 - The release zip includes `SDL2.dll`, the [Simple DirectMedia Layer](https://libsdl.org) 2.32.0
   library (zlib license).
 - At run time the game also uses TeknoParrot's copies of FMOD and the Linux C++ runtime; none of

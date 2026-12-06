@@ -2,6 +2,7 @@
  * (errno, file descriptors, paths) shared by the shim files. */
 #pragma once
 #include "common.h"
+#include "gameheap.h"
 #include <winsock2.h>
 #include <windows.h>
 

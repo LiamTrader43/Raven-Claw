@@ -1,4 +1,5 @@
 #include "elf.h"
+#include "gameheap.h"
 #include "registry.h"
 #include <windows.h>
 
@@ -427,7 +428,7 @@ static SYSV void *sh___tls_get_addr(tls_index *ti) {
         if (m->tls_modid != ti->module) continue;
         uint8_t *block = TlsGetValue(m->tls_slot);
         if (!block) {
-            block = _aligned_malloc(m->tls_memsz ? m->tls_memsz : 1, m->tls_align < 16 ? 16 : m->tls_align);
+            block = gh_memalign(m->tls_align < 16 ? 16 : m->tls_align, m->tls_memsz ? m->tls_memsz : 1);
             memcpy(block, m->tls_image, m->tls_filesz);
             memset(block + m->tls_filesz, 0, m->tls_memsz - m->tls_filesz);
             TlsSetValue(m->tls_slot, block);

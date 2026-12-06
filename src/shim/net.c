@@ -2,6 +2,7 @@
  * read()/write()/close()/poll() work on them like on Linux. */
 #include "lx.h"
 #include "registry.h"
+#include "lxthread.h"
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 
@@ -252,7 +253,9 @@ static SYSV int sh_poll(lx_pollfd *fds, uint64_t n, int timeout) {
         }
     }
     if (nw) {
+        if (!ready && timeout) lx_safe_begin();  /* a checkpoint may stop and restore this thread here */
         int r = WSAPoll(wp, nw, ready ? 0 : timeout);
+        lx_safe_end();
         if (r == SOCKET_ERROR) return sock_fail();
         for (int k = 0; k < nw; k++) {
             short re = 0;
@@ -265,7 +268,9 @@ static SYSV int sh_poll(lx_pollfd *fds, uint64_t n, int timeout) {
             if (re) ready++;
         }
     } else if (!ready && timeout != 0) {
+        lx_safe_begin();
         Sleep(timeout < 0 ? 100 : (DWORD)timeout);
+        lx_safe_end();
     }
     return ready;
 }
@@ -301,10 +306,14 @@ static SYSV int sh_select(int nfds, lx_fdset *r, lx_fdset *w, lx_fdset *x, lx_ti
     if (nsock) {
         TIMEVAL t = {0, 0};
         if (!ready && tv) { t.tv_sec = (long)tv->tv_sec; t.tv_usec = (long)tv->tv_usec; }
+        if (!ready) lx_safe_begin();
         int n = select(0, &wr, &ww, &wx, (ready || tv) ? &t : NULL);
+        lx_safe_end();
         if (n == SOCKET_ERROR) return sock_fail();
     } else if (!ready) {
+        lx_safe_begin();
         Sleep(ms == INFINITE ? 100 : ms);
+        lx_safe_end();
     }
     for (int i = 0; i < nfds && i < 1024; i++) {
         fd_entry *e = fd_get(i);
@@ -354,7 +363,7 @@ static SYSV int sh_getaddrinfo(const char *node, const char *svc, const lx_addri
     if (r) return eai_to_lx(r);
     lx_addrinfo *head = NULL, **tail = &head;
     for (struct addrinfo *a = wr; a; a = a->ai_next) {
-        lx_addrinfo *l = calloc(1, sizeof *l + a->ai_addrlen);
+        lx_addrinfo *l = gh_calloc(1, sizeof *l + a->ai_addrlen);
         l->ai_flags = a->ai_flags;
         l->ai_family = af_to_lx(a->ai_family);
         l->ai_socktype = a->ai_socktype;
@@ -363,7 +372,7 @@ static SYSV int sh_getaddrinfo(const char *node, const char *svc, const lx_addri
         l->ai_addr = (struct sockaddr *)(l + 1);
         memcpy(l->ai_addr, a->ai_addr, a->ai_addrlen);
         addr_to_lx(l->ai_addr);
-        l->ai_canonname = a->ai_canonname ? _strdup(a->ai_canonname) : NULL;
+        l->ai_canonname = a->ai_canonname ? gh_strdup(a->ai_canonname) : NULL;
         *tail = l;
         tail = &l->ai_next;
     }
@@ -374,8 +383,8 @@ static SYSV int sh_getaddrinfo(const char *node, const char *svc, const lx_addri
 static SYSV void sh_freeaddrinfo(lx_addrinfo *a) {
     while (a) {
         lx_addrinfo *n = a->ai_next;
-        free(a->ai_canonname);
-        free(a);
+        if (a->ai_canonname) gh_free(a->ai_canonname);
+        gh_free(a);
         a = n;
     }
 }
@@ -443,7 +452,7 @@ static SYSV int sh_getifaddrs(lx_ifaddrs **out) {
     int idx = 0;
     for (IP_ADAPTER_ADDRESSES *a = aa; a; a = a->Next) {
         for (IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u; u = u->Next) {
-            lx_ifaddrs *i = calloc(1, sizeof *i + 3 * sizeof(struct sockaddr_in) + 16);
+            lx_ifaddrs *i = gh_calloc(1, sizeof *i + 3 * sizeof(struct sockaddr_in) + 16);
             struct sockaddr_in *addr = (struct sockaddr_in *)(i + 1), *mask = addr + 1, *bcast = addr + 2;
             *addr = *(struct sockaddr_in *)u->Address.lpSockaddr;
             mask->sin_family = AF_INET;
@@ -466,7 +475,7 @@ static SYSV int sh_getifaddrs(lx_ifaddrs **out) {
     return 0;
 }
 static SYSV void sh_freeifaddrs(lx_ifaddrs *i) {
-    while (i) { lx_ifaddrs *n = i->ifa_next; free(i); i = n; }
+    while (i) { lx_ifaddrs *n = i->ifa_next; gh_free(i); i = n; }
 }
 
 static uint8_t g_in6addr_any[16];

@@ -83,6 +83,8 @@ bool config_save_paths(const wchar_t *root, const wchar_t *tplibs);  /* root= an
 /* ---- pausing the game (sdl.c holds the game thread; these stop time) ---- */
 void lx_clock_pause(bool on);   /* freeze the clocks the game reads (shim/misc.c) */
 int64_t lx_realtime_ns(void);   /* the game's CLOCK_REALTIME, in ns since 1970 */
+int64_t lx_clock_game_ticks(void);          /* the game's monotonic clock, QPC ticks (checkpoints) */
+void lx_clock_set_game_ticks(int64_t now);   /* make it read `now` again */
 void fmod_pause(bool on);       /* suspend or resume FMOD's mixer (shim/fmod.c) */
 
 /* ---- string helpers (util.c) ---- */
